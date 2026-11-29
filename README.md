@@ -49,4 +49,4 @@ CI runs the same generate → build → test on every pull request.
 
 ## License
 
-Niles is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE). You may freely fork, modify, and use it for any noncommercial purpose — but you may not sell it or distribute it (original or modified) through the Apple App Store or other app marketplaces. See [LICENSE](LICENSE) for the full terms, including the additional restrictions.
+Niles is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE). You may freely fork, modify, use, and redistribute it for any noncommercial purpose — including distributing it free of charge through the App Store. You may not sell it. See [LICENSE](LICENSE) for the full terms.
