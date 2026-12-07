@@ -1,5 +1,4 @@
 import Foundation
-import NilesCore
 import OSLog
 
 /// Simulator QA fixtures, split out of the composition root in cleanup W3.
@@ -16,7 +15,7 @@ extension LiveNilesStore {
     /// without an MCP client — and, for the conflict fixture, diverges the
     /// fake home and performs the Undo tap so the row shows the typed
     /// divergence error. No-op without the argument.
-    func seedQueueFixtureIfRequested() async {
+    public func seedQueueFixtureIfRequested() async {
         guard let fixture = LaunchArguments.uiSeedQueue else { return }
         guard let store = coordinator.proposalStore else {
             logger.error("Seed fixture requested but no proposal store is running")
@@ -269,7 +268,7 @@ extension LiveNilesStore {
     /// activity history and revert plan must survive, so the relaunched
     /// Activity still shows the card and the row still offers Undo).
     /// No-op without the argument; any mode but `seed` is logged and ignored.
-    func seedProposalsFixtureIfRequested() async {
+    public func seedProposalsFixtureIfRequested() async {
         guard let mode = LaunchArguments.uiProposalsFixture else { return }
         guard mode == "seed" else {
             logger.error("Unknown -UIProposalsFixture mode: \(mode, privacy: .public)")

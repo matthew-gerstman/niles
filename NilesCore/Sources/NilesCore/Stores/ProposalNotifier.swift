@@ -1,5 +1,4 @@
 import Foundation
-import NilesCore
 import OSLog
 import UserNotifications
 
@@ -8,10 +7,10 @@ import UserNotifications
 /// Foreground-only serving (an iOS constraint) means proposals only arrive
 /// while Niles is up — so the notification is presented as an in-app banner
 /// via `willPresent`, and never needs a background-delivery story.
-final class ProposalNotifier: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
-    static let shared = ProposalNotifier()
+public final class ProposalNotifier: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
+    public static let shared = ProposalNotifier()
     /// A no-op notifier for tests and previews.
-    static let disabled = ProposalNotifier(isDisabled: true)
+    public static let disabled = ProposalNotifier(isDisabled: true)
 
     private let isDisabled: Bool
     private let logger = Logger(subsystem: "com.gerstman.niles", category: "notifications")
@@ -21,19 +20,19 @@ final class ProposalNotifier: NSObject, UNUserNotificationCenterDelegate, @unche
         super.init()
     }
 
-    convenience override init() {
+    public convenience override init() {
         self.init(isDisabled: false)
     }
 
     /// The center's delegate must be set before launch finishes so banners
     /// present while the app is foregrounded (the only time it runs).
-    static func registerForegroundPresentation() {
+    public static func registerForegroundPresentation() {
         UNUserNotificationCenter.current().delegate = shared
     }
 
     /// Asks once, on first launch. When the user declines, proposals still
     /// queue on the Approvals tab — the banner is a courtesy, not the channel.
-    func requestPermissionIfNeeded() {
+    public func requestPermissionIfNeeded() {
         guard !isDisabled else { return }
         // Fixture runs (seeded relaunch QA) capture the UI headless — there
         // is no one to answer the system prompt, and it would occlude every
@@ -57,7 +56,7 @@ final class ProposalNotifier: NSObject, UNUserNotificationCenterDelegate, @unche
     }
 
     /// Posts the arrival banner for one staged proposal.
-    func proposalArrived(title: String, summary: String) {
+    public func proposalArrived(title: String, summary: String) {
         guard !isDisabled else { return }
         let content = UNMutableNotificationContent()
         content.title = "Proposal from an agent"
@@ -74,7 +73,7 @@ final class ProposalNotifier: NSObject, UNUserNotificationCenterDelegate, @unche
 
     /// Present banners in-app while foregrounded — Niles never serves in the
     /// background, so every arrival happens on this screen.
-    func userNotificationCenter(
+    public func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void

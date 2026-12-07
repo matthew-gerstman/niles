@@ -1,3 +1,4 @@
+import NilesCore
 import SwiftUI
 
 /// Home graph: Rooms, Zones, Scenes and Triggers — exactly what agents see

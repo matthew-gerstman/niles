@@ -1,8 +1,9 @@
 import Foundation
-import NilesCore
 import Observation
 import OSLog
+#if canImport(UIKit)
 import UIKit
+#endif
 
 /// The decision pipeline and the activity timeline: the `QueueViewModel` and
 /// `ActivityViewModel` seams of the former monolithic `LiveNilesStore`, kept
@@ -16,26 +17,26 @@ import UIKit
 /// `applyProposals`/`reloadActivity`.
 @MainActor
 @Observable
-final class LiveQueueStore: QueueViewModel, ActivityViewModel {
+public final class LiveQueueStore: QueueViewModel, ActivityViewModel {
 
-    private(set) var proposals: [NilesProposal] = []
+    public private(set) var proposals: [NilesProposal] = []
     /// Optimistic tap feedback: proposal id -> decision whose pipeline
     /// round-trip is still running. Set synchronously in the tap handler,
     /// cleared when the pipeline settles (or the decision fails).
-    private(set) var decisionsInFlight: [String: ProposalDecision] = [:]
+    public private(set) var decisionsInFlight: [String: ProposalDecision] = [:]
     /// Screenshot-fixture freeze (see `seedQueueFixtureIfRequested`): ids
     /// whose UI proposal state `refresh` must not remap from the store —
     /// the planted state has no live counterpart behind it.
-    private(set) var frozenProposalIds: Set<String> = []
+    public private(set) var frozenProposalIds: Set<String> = []
     /// Per-row failures from each proposal's most recent swipe decision,
     /// surfaced as a row-level note (the row is back in the Queue) until
     /// the next attempt or dismissal — never only a log line.
-    private(set) var decisionFailures: [String: String] = [:]
+    public private(set) var decisionFailures: [String: String] = [:]
     /// The activity timeline as of the last refresh, oldest first.
-    private(set) var activityEvents: [ActivityEvent] = []
+    public private(set) var activityEvents: [ActivityEvent] = []
     /// True from the Approve-all tap until the whole batch settles — the
     /// batch button shows progress and cannot re-enter.
-    private(set) var isApprovingAll = false
+    public private(set) var isApprovingAll = false
     /// Undo bookkeeping (Queue): per-row divergences recorded from the
     /// store's typed `undoConflict`, rows the store refused with
     /// `notRevertable`, and taps whose revert is still running. All
@@ -45,9 +46,9 @@ final class LiveQueueStore: QueueViewModel, ActivityViewModel {
     private var undosInFlight: Set<String> = []
     /// Undo failures from each proposal's most recent tap, surfaced inline on
     /// the activity card until the next attempt or dismissal.
-    private(set) var undoFailures: [String: ActivityUndoFailure] = [:]
+    public private(set) var undoFailures: [String: ActivityUndoFailure] = [:]
 
-    var pendingProposals: [NilesProposal] {
+    public var pendingProposals: [NilesProposal] {
         proposals.filter(\.isPending)
     }
 
@@ -60,11 +61,11 @@ final class LiveQueueStore: QueueViewModel, ActivityViewModel {
     /// Weak: the root holds its stores strongly, and both live for the
     /// process lifetime — the reference is wired at the end of the root's
     /// init, before any tap can run.
-    weak var root: LiveNilesStore?
+    public weak var root: LiveNilesStore?
 
     private let logger = Logger(subsystem: "com.gerstman.niles", category: "live-queue")
 
-    init(coordinator: ServerCoordinator, activityLog: ActivityLog) {
+    public init(coordinator: ServerCoordinator, activityLog: ActivityLog) {
         self.coordinator = coordinator
         self.activityLog = activityLog
     }
@@ -73,23 +74,23 @@ final class LiveQueueStore: QueueViewModel, ActivityViewModel {
 
     /// Approves and executes the staged operations; the result (state,
     /// evidence, error) appears on the card at the next refresh.
-    func approve(_ id: String) {
+    public func approve(_ id: String) {
         beginDecision(.approving, id: id)
         Task { await approveAndWait(id) }
     }
 
-    func deny(_ id: String) {
+    public func deny(_ id: String) {
         beginDecision(.denying, id: id)
         Task { await denyAndWait(id) }
     }
 
     /// Awaitable decision path — what the button handlers spawn; tests and
     /// this store's own tasks await it directly.
-    func approveAndWait(_ id: String) async {
+    public func approveAndWait(_ id: String) async {
         await decide(approve: true, id: id)
     }
 
-    func denyAndWait(_ id: String) async {
+    public func denyAndWait(_ id: String) async {
         await decide(approve: false, id: id)
     }
 
@@ -103,9 +104,13 @@ final class LiveQueueStore: QueueViewModel, ActivityViewModel {
         decisionsInFlight[id] = decision
         // A fresh attempt clears the last failure, like undoFailures.
         decisionFailures[id] = nil
+        // Haptics are an iPhone affordance — the package compiles for
+        // platforms without them (tvOS).
+#if os(iOS)
         let haptic = UINotificationFeedbackGenerator()
         haptic.prepare()
         haptic.notificationOccurred(decision == .approving ? .success : .warning)
+#endif
     }
 
     private func decide(approve: Bool, id: String) async {
@@ -153,12 +158,12 @@ final class LiveQueueStore: QueueViewModel, ActivityViewModel {
     /// Plain language for a failed decision tap — the row-level note. Pure,
     /// so the wording is pin-able. The row is back in the Queue either way;
     /// the wording never claims what did or didn't reach the home.
-    static func decisionFailureMessage(approve: Bool, reason: String) -> String {
+    public static func decisionFailureMessage(approve: Bool, reason: String) -> String {
         let verb = approve ? "Approve" : "Deny"
         return "\(verb) failed — the proposal is back in the queue. (\(reason))"
     }
 
-    func clearDecisionFailure(_ id: String) {
+    public func clearDecisionFailure(_ id: String) {
         decisionFailures[id] = nil
     }
 
@@ -168,7 +173,7 @@ final class LiveQueueStore: QueueViewModel, ActivityViewModel {
     /// pipeline settles in milliseconds on the fake home — too fast to
     /// capture — so the fixture renders the exact state a real swipe shows
     /// while the pipeline runs.
-    func plantInFlightDecision(_ id: String, _ decision: ProposalDecision = .approving) {
+    public func plantInFlightDecision(_ id: String, _ decision: ProposalDecision = .approving) {
         decisionsInFlight[id] = decision
     }
 
@@ -179,7 +184,7 @@ final class LiveQueueStore: QueueViewModel, ActivityViewModel {
     /// Returns the frozen proposal (for the caller's activity event), or
     /// nil when no such row exists.
     @discardableResult
-    func plantApprovedInFlight(_ id: String) -> NilesProposal? {
+    public func plantApprovedInFlight(_ id: String) -> NilesProposal? {
         guard let index = proposals.firstIndex(where: { $0.id == id }) else { return nil }
         proposals[index].state = .approved
         frozenProposalIds.insert(id)
@@ -188,7 +193,7 @@ final class LiveQueueStore: QueueViewModel, ActivityViewModel {
 
     /// Screenshot fixtures only: plants a failed decision's row-level note
     /// with the same wording a real failed tap produces.
-    func plantDecisionFailure(_ id: String, approve: Bool, reason: String) {
+    public func plantDecisionFailure(_ id: String, approve: Bool, reason: String) {
         decisionFailures[id] = Self.decisionFailureMessage(approve: approve, reason: reason)
     }
 
@@ -200,7 +205,7 @@ final class LiveQueueStore: QueueViewModel, ActivityViewModel {
     /// renders the typed `undoConflict` divergences inline until the next
     /// undo attempt on that row. A `notRevertable` refusal stops the row
     /// from offering Undo at all.
-    func undo(_ id: String) {
+    public func undo(_ id: String) {
         // Optimistic tap feedback, synchronous like the decision taps: the
         // row's Undoing… state renders before the pipeline task runs.
         guard let proposal = proposals.first(where: { $0.id == id }),
@@ -210,7 +215,7 @@ final class LiveQueueStore: QueueViewModel, ActivityViewModel {
         Task { await undoAndWait(id) }
     }
 
-    func undoAndWait(_ id: String) async {
+    public func undoAndWait(_ id: String) async {
         guard let store = coordinator.proposalStore else {
             logger.error("Cannot undo \(id, privacy: .public): no proposal store")
             return
@@ -270,7 +275,7 @@ final class LiveQueueStore: QueueViewModel, ActivityViewModel {
     ///   is no undo of an undo. A failed revert child does not count: the
     ///   store keeps the original's revert plan when its revert fails, so
     ///   Undo still applies.
-    static func undoAvailable(for proposal: NilesProposal, proposals: [NilesProposal]) -> Bool {
+    public static func undoAvailable(for proposal: NilesProposal, proposals: [NilesProposal]) -> Bool {
         guard proposal.state == .executed else { return false }
         guard !unrevertableTools.contains(proposal.tool) else { return false }
         return !proposals.contains { child in
@@ -289,7 +294,7 @@ final class LiveQueueStore: QueueViewModel, ActivityViewModel {
 
     /// Per-row Undo affordance state: the availability rules above, overlaid
     /// with this session's tap bookkeeping (in flight, divergences, refusals).
-    var undoStates: [String: UndoState] {
+    public var undoStates: [String: UndoState] {
         var states: [String: UndoState] = [:]
         for proposal in proposals {
             guard Self.undoAvailable(for: proposal, proposals: proposals) else { continue }
@@ -308,7 +313,7 @@ final class LiveQueueStore: QueueViewModel, ActivityViewModel {
 
     /// The card's inline failure from an Undo tap, mapped from the typed
     /// store error. Pure, so tests can pin the wording per error kind.
-    static func undoFailure(for error: Error) -> ActivityUndoFailure {
+    public static func undoFailure(for error: Error) -> ActivityUndoFailure {
         guard let storeError = error as? ProposalStoreError else {
             return ActivityUndoFailure(message: "Undo failed — nothing was changed.", divergences: [])
         }
@@ -336,14 +341,14 @@ final class LiveQueueStore: QueueViewModel, ActivityViewModel {
         }
     }
 
-    func clearUndoFailure(_ id: String) {
+    public func clearUndoFailure(_ id: String) {
         undoFailures[id] = nil
     }
 
     /// Approves and executes every staged proposal immediately —
     /// destructive included. Undo afterwards is per-item, each with its
     /// own conflict check.
-    func approveAll() {
+    public func approveAll() {
         guard let store = coordinator.proposalStore else {
             logger.error("Cannot approve all: no proposal store")
             return
@@ -355,7 +360,7 @@ final class LiveQueueStore: QueueViewModel, ActivityViewModel {
 
     /// Awaitable batch path — what the tap task spawns; tests await it
     /// directly.
-    func approveAllAndWait() async {
+    public func approveAllAndWait() async {
         guard let store = coordinator.proposalStore else {
             logger.error("Cannot approve all: no proposal store")
             return
@@ -378,9 +383,11 @@ final class LiveQueueStore: QueueViewModel, ActivityViewModel {
             decisionsInFlight[id] = .approving
         }
         isApprovingAll = true
+#if os(iOS)
         let haptic = UINotificationFeedbackGenerator()
         haptic.prepare()
         haptic.notificationOccurred(.success)
+#endif
         return stagedIds
     }
 
@@ -413,7 +420,7 @@ final class LiveQueueStore: QueueViewModel, ActivityViewModel {
     /// `activityEvents`. Append failures are logged by the log itself, never
     /// thrown — the timeline must not take a decision down with it.
     /// Internal: the poll fan-out appends the transitions it observes.
-    func appendActivity(
+    public func appendActivity(
         _ kind: ActivityEvent.Kind,
         proposalId: String,
         title: String,
@@ -438,12 +445,12 @@ final class LiveQueueStore: QueueViewModel, ActivityViewModel {
     // MARK: - Poll fan-out (called only by LiveNilesStore.refresh)
 
     /// The refreshed queue rows, mapped by the composition root.
-    func applyProposals(_ refreshed: [NilesProposal]) {
+    public func applyProposals(_ refreshed: [NilesProposal]) {
         proposals = refreshed
     }
 
     /// Re-reads the timeline mirror after the fan-out's appends.
-    func reloadActivity() async {
+    public func reloadActivity() async {
         activityEvents = await activityLog.allEvents()
     }
 }

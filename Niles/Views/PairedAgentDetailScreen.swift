@@ -1,3 +1,4 @@
+import NilesCore
 import SwiftUI
 
 /// One paired agent's detail, pushed from the Home tab's Paired Agents

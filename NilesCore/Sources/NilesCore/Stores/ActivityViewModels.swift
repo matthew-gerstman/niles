@@ -1,14 +1,13 @@
 import Foundation
-import NilesCore
 import Observation
 
 /// One inline failure from an Undo tap. A conflicted revert carries the
 /// typed `undoConflict` divergences — what moved in the home since the
 /// original was applied; every other failure (lost revert plan, unknown id,
 /// an unreadable home) renders its message with no divergence rows.
-struct ActivityUndoFailure: Equatable {
-    let message: String
-    let divergences: [ProposalEvidence]
+public struct ActivityUndoFailure: Equatable {
+    public let message: String
+    public let divergences: [ProposalEvidence]
 }
 
 /// The Activity tab observes this protocol, never the concrete store — the
@@ -16,7 +15,7 @@ struct ActivityUndoFailure: Equatable {
 /// it from the persistent ActivityLog and the proposal store; previews and
 /// the screenshot fixture fill it from fixtures.
 @MainActor
-protocol ActivityViewModel: Observable {
+public protocol ActivityViewModel: Observable {
     /// The persistent timeline, oldest first (append order).
     var activityEvents: [ActivityEvent] { get }
     var proposals: [NilesProposal] { get }
@@ -39,78 +38,78 @@ protocol ActivityViewModel: Observable {
 /// store publishes — the event log and the live proposals. No actor, no
 /// polling: everything here is a named function over immutable inputs, which
 /// is what the view-model tests exercise.
-enum ActivityTimeline {
+public enum ActivityTimeline {
 
     /// The verdict chip an event renders as. A decided event inherits its
     /// decision; an executed one is a failure when execution recorded one.
     /// `.denying` / `.executing` never come from an event — they overlay a
     /// group whose decision is still in flight (see `groups`).
-    enum Verdict: Equatable {
+    public enum Verdict: Equatable {
         case staged, approved, denied, executed, failed, expired, undone
         case denying, executing
     }
 
     /// One rendered timeline entry.
-    struct Row: Identifiable, Equatable {
-        let event: ActivityEvent
-        let verdict: Verdict
+    public struct Row: Identifiable, Equatable {
+        public let event: ActivityEvent
+        public let verdict: Verdict
         /// `tool · prop_xxx` when the tool is known from the live proposal;
         /// the id alone after a relaunch, which wipes in-memory proposals.
-        let toolLine: String
+        public let toolLine: String
         /// True only for recent executed cards whose conflict-free paired
         /// revert still exists (see `undoAvailability`).
-        let undoAvailable: Bool
+        public let undoAvailable: Bool
         /// For `.undone` rows: the revert proposal's own read-back evidence,
         /// found through the live revert's link to the original.
-        let revertEvidence: [ProposalEvidence]
+        public let revertEvidence: [ProposalEvidence]
         /// For `.undone` rows: the live revert proposal's title ("Undo — …").
-        let revertTitle: String?
+        public let revertTitle: String?
 
-        var id: String { event.id }
+        public var id: String { event.id }
     }
 
     /// One lifecycle entry inside a proposal group: the event plus the
     /// verdict it renders as (a decided event inherits its decision, an
     /// executed one may be a failure).
-    struct EventEntry: Equatable {
-        let event: ActivityEvent
-        let verdict: Verdict
+    public struct EventEntry: Equatable {
+        public let event: ActivityEvent
+        public let verdict: Verdict
     }
 
     /// One rendered proposal card: all of a proposal's events collapsed into
     /// a single row. `state` is the furthest lifecycle state reached (an
     /// undone proposal stays Undone; an executed failure stays Failed);
     /// `latestAt` is the newest event's timestamp; `events` is newest first.
-    struct Group: Identifiable, Equatable {
-        let proposalId: String
-        let title: String
-        let state: Verdict
-        let latestAt: Date
-        let events: [EventEntry]
+    public struct Group: Identifiable, Equatable {
+        public let proposalId: String
+        public let title: String
+        public let state: Verdict
+        public let latestAt: Date
+        public let events: [EventEntry]
         /// The MCP tool name when the live proposal is in memory — plumbing,
         /// rendered only in the detail sheet's secondary section.
-        let toolName: String?
-        let undoAvailable: Bool
+        public let toolName: String?
+        public let undoAvailable: Bool
         /// The most recent executed event's structured read-back.
-        let evidence: [ProposalEvidence]
+        public let evidence: [ProposalEvidence]
         /// For `.undone` groups: the revert's own read-back evidence.
-        let revertEvidence: [ProposalEvidence]
+        public let revertEvidence: [ProposalEvidence]
         /// For `.undone` groups: the live revert proposal's title ("Undo — …").
-        let revertTitle: String?
+        public let revertTitle: String?
 
-        var id: String { proposalId }
+        public var id: String { proposalId }
     }
 
     /// A recency bucket of rows, newest first ("Today", "Yesterday", …).
-    struct Section: Identifiable, Equatable {
-        let title: String
-        let rows: [Row]
-        var id: String { title }
+    public struct Section: Identifiable, Equatable {
+        public let title: String
+        public let rows: [Row]
+        public var id: String { title }
     }
 
     /// Builds timeline rows from the log (append order) — output is newest
     /// first, the direction the timeline renders.
-    static func rows(events: [ActivityEvent], proposals: [NilesProposal]) -> [Row] {
+    public static func rows(events: [ActivityEvent], proposals: [NilesProposal]) -> [Row] {
         events
             .sorted { $0.at > $1.at }
             .map { event in
@@ -144,7 +143,7 @@ enum ActivityTimeline {
     /// A proposal the store has already moved into execution (`approved`,
     /// no local swipe marker — any pipeline client can drive that
     /// transition) renders Executing… for the same reason.
-    static func groups(
+    public static func groups(
         events: [ActivityEvent],
         proposals: [NilesProposal],
         decisionsInFlight: [String: ProposalDecision] = [:],
@@ -220,7 +219,7 @@ enum ActivityTimeline {
     /// ("1 of 1 checks confirmed") is plumbing; a person is told what was
     /// actually done — the home was re-read and compared — with the count
     /// only as context. Returns nil when there is nothing to report.
-    static func evidenceSummary(_ evidence: [ProposalEvidence]) -> String? {
+    public static func evidenceSummary(_ evidence: [ProposalEvidence]) -> String? {
         guard !evidence.isEmpty else { return nil }
         let confirmed = evidence.filter(\.confirmed).count
         let total = evidence.count
@@ -240,7 +239,7 @@ enum ActivityTimeline {
     }
 
     /// Groups rows by recency and orders the buckets themselves.
-    static func sections(rows: [Row], calendar: Calendar = .current, now: Date = Date()) -> [Section] {
+    public static func sections(rows: [Row], calendar: Calendar = .current, now: Date = Date()) -> [Section] {
         var buckets: [(title: String, rows: [Row])] = []
         for row in rows {
             let title = Self.bucket(of: row.event.at, calendar: calendar, now: now)
@@ -263,7 +262,7 @@ enum ActivityTimeline {
     /// - an already-undone change (a live revert proposal, or an `.undone`
     ///   event in the log) never offers Undo — there is no undo of an undo;
     /// - scene execution has no meaningful inverse (spec) — never Undo.
-    static func undoAvailability(
+    public static func undoAvailability(
         event: ActivityEvent,
         events: [ActivityEvent],
         proposals: [NilesProposal]

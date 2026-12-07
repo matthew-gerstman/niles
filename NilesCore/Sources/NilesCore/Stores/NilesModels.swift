@@ -1,9 +1,8 @@
 import Foundation
-import NilesCore
 
 /// One line of a proposal's human-readable diff, as rendered on review cards.
-struct ProposalDiffLine: Identifiable, Hashable {
-    enum Kind: Hashable {
+public struct ProposalDiffLine: Identifiable, Hashable, Sendable {
+    public enum Kind: Hashable, Sendable {
         /// A line being added — green treatment.
         case add
         /// A line being removed — red treatment.
@@ -14,11 +13,11 @@ struct ProposalDiffLine: Identifiable, Hashable {
         case plain
     }
 
-    let id = UUID()
-    let kind: Kind
-    let text: String
+    public let id = UUID()
+    public let kind: Kind
+    public let text: String
 
-    init(_ kind: Kind, _ text: String) {
+    public init(_ kind: Kind, _ text: String) {
         self.kind = kind
         self.text = text
     }
@@ -26,34 +25,34 @@ struct ProposalDiffLine: Identifiable, Hashable {
 
 /// A staged write proposal. Nothing in here mutates HomeKit — it is the
 /// review-card payload the agent's request turns into.
-struct NilesProposal: Identifiable, Hashable {
-    let id: String
-    let tool: String
-    let title: String
-    let agentName: String
-    let createdAt: Date
+public struct NilesProposal: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let tool: String
+    public let title: String
+    public let agentName: String
+    public let createdAt: Date
     /// Destructive proposals (room/zone/scene deletion) get the danger treatment:
     /// red edge on the card, danger-styled Deny in the detail sheet.
-    let isDestructive: Bool
+    public let isDestructive: Bool
     /// Post-execution read-back evidence, structured: what each change
     /// claimed, what the home actually showed, and whether they agree.
     /// Empty until the proposal executes.
-    let evidence: [ProposalEvidence]
+    public let evidence: [ProposalEvidence]
     /// Diff lines shown on the queue card.
-    let diff: [ProposalDiffLine]
+    public let diff: [ProposalDiffLine]
     /// Extra context lines shown only in the detail sheet.
-    var context: [ProposalDiffLine] = []
+    public var context: [ProposalDiffLine] = []
     /// The proposal's change lines in original card order — the detail
     /// sheet's single source of order. Batches stage one banner line per
     /// operation followed by that operation's lines; the sheet groups on
     /// exactly that sequence. Live proposals always carry it; fixtures
     /// predating the redesign set only diff/context, which the computed
     /// fallback below keeps rendering.
-    var changes: [ProposalDiffLine] = []
+    public var changes: [ProposalDiffLine] = []
     /// The launch-revalidation reason a reloaded staged proposal can no
     /// longer be approved — its target object left the home. Rendered on
     /// the queue row; nil for everything else.
-    var staleReason: String? = nil
+    public var staleReason: String? = nil
 
     /// True for a batch proposal (`stage_batch`): one review card for many
     /// staged writes. A batch's first diff line is the first operation's
@@ -61,45 +60,77 @@ struct NilesProposal: Identifiable, Hashable {
     /// not carry — so rows render it. A single-op proposal's first diff
     /// line merely restates the title, so its row renders title + status +
     /// timestamp with nothing duplicative (2026-11-12 declutter).
-    var isBatch: Bool { tool == ProposalStore.batchToolName }
+    public var isBatch: Bool { tool == ProposalStore.batchToolName }
 
     /// Ordered change lines for the detail sheet: the card order when the
     /// store supplied it, else the legacy diff-then-context concatenation
     /// (pre-redesign fixtures).
-    var orderedChanges: [ProposalDiffLine] { changes.isEmpty ? diff + context : changes }
+    public var orderedChanges: [ProposalDiffLine] { changes.isEmpty ? diff + context : changes }
 
-    var isPending: Bool { state == .staged }
+    public var isPending: Bool { state == .staged }
     /// Defaults to staged — every proposal enters the pipeline staged.
-    var state: ProposalState = .staged
+    public var state: ProposalState = .staged
     /// Set on a revert proposal: the id of the executed proposal it reverts.
-    var revertsProposalId: String?
+    public var revertsProposalId: String?
+
+    /// The package boundary: the implicit memberwise initializer is
+    /// internal, so the app (previews, fixtures) needs this explicit one.
+    public init(
+        id: String,
+        tool: String,
+        title: String,
+        agentName: String,
+        createdAt: Date,
+        isDestructive: Bool,
+        evidence: [ProposalEvidence],
+        diff: [ProposalDiffLine],
+        context: [ProposalDiffLine] = [],
+        changes: [ProposalDiffLine] = [],
+        staleReason: String? = nil,
+        state: ProposalState = .staged,
+        revertsProposalId: String? = nil
+    ) {
+        self.id = id
+        self.tool = tool
+        self.title = title
+        self.agentName = agentName
+        self.createdAt = createdAt
+        self.isDestructive = isDestructive
+        self.evidence = evidence
+        self.diff = diff
+        self.context = context
+        self.changes = changes
+        self.staleReason = staleReason
+        self.state = state
+        self.revertsProposalId = revertsProposalId
+    }
 }
 
 /// An agent seen on the LAN, for the dashboard and pairing lists.
-struct AgentConnection: Identifiable, Hashable {
-    var id: String { name }
-    let name: String
-    let detail: String
-    let isActive: Bool
+public struct AgentConnection: Identifiable, Hashable, Sendable {
+    public var id: String { name }
+    public let name: String
+    public let detail: String
+    public let isActive: Bool
 }
 
 /// What kind of graph entity a Home row represents. Only rows carrying a
 /// kind and entity id can stage actions — the swipe actions map a row to the
 /// same write tool call an agent would make.
-enum HomeRowKind: Hashable {
+public enum HomeRowKind: Hashable, Sendable {
     case room, zone, scene, trigger
 }
 
 /// A user-initiated action on a Home row. Rename carries no payload: the
 /// screen collects the new name in an alert and passes it to the stage call.
-enum HomeRowAction: Hashable {
+public enum HomeRowAction: Hashable, Sendable {
     case run
     case rename
     case delete
     case setArmed(Bool)
 
     /// Label and glyph for the swipe buttons.
-    var title: String {
+    public var title: String {
         switch self {
         case .run: return "Run"
         case .rename: return "Rename"
@@ -109,7 +140,7 @@ enum HomeRowAction: Hashable {
         }
     }
 
-    var systemImage: String {
+    public var systemImage: String {
         switch self {
         case .run: return "play.fill"
         case .rename: return "pencil"
@@ -124,17 +155,17 @@ enum HomeRowAction: Hashable {
 /// same row shape; disabled rows (e.g. an off trigger) gray out and show an
 /// OFF tag instead of a count. `kind` + `entityId` make a row actionable:
 /// the swipe actions stage write-tool proposals against that entity.
-struct HomeRow: Identifiable, Hashable {
-    let id = UUID()
-    let name: String
-    let subtitle: String
-    let systemImage: String
-    var trailingCount: Int?
-    var isEnabled: Bool = true
-    var kind: HomeRowKind?
-    var entityId: String?
+public struct HomeRow: Identifiable, Hashable, Sendable {
+    public let id = UUID()
+    public let name: String
+    public let subtitle: String
+    public let systemImage: String
+    public var trailingCount: Int?
+    public var isEnabled: Bool = true
+    public var kind: HomeRowKind?
+    public var entityId: String?
 
-    init(
+    public init(
         name: String,
         subtitle: String,
         systemImage: String,
@@ -153,12 +184,12 @@ struct HomeRow: Identifiable, Hashable {
     }
 
     /// Whether this row can stage any action (has both kind and entity id).
-    var isActionable: Bool { kind != nil && entityId != nil }
+    public var isActionable: Bool { kind != nil && entityId != nil }
 
     /// The swipe-right action: Run for scenes, Arm/Disarm for triggers
     /// (the opposite of its current state). Rooms and zones have no quick
     /// action — their structural changes live in the Queue.
-    var primaryAction: HomeRowAction? {
+    public var primaryAction: HomeRowAction? {
         guard isActionable else { return nil }
         switch kind {
         case .scene: return .run
@@ -173,7 +204,7 @@ struct HomeRow: Identifiable, Hashable {
     /// deliberately absent — HomeKit structural management is not a
     /// Home-tab quick action; those changes are reviewed in the Queue like
     /// everything else (agents still stage them via the MCP write tools).
-    var quickActions: [HomeRowAction] {
+    public var quickActions: [HomeRowAction] {
         guard isActionable else { return [] }
         switch kind {
         case .scene: return [.run]
@@ -188,7 +219,7 @@ struct HomeRow: Identifiable, Hashable {
     /// proposal lands in the queue as a normal review card. Nil when the
     /// row kind has no tool for the action (e.g. HomeKit has no trigger
     /// rename).
-    func stageRequest(for action: HomeRowAction, newName: String?) -> (tool: String, arguments: [String: ToolArgument])? {
+    public func stageRequest(for action: HomeRowAction, newName: String?) -> (tool: String, arguments: [String: ToolArgument])? {
         guard let kind, let entityId else { return nil }
         let id = ToolArgument.string(entityId)
         switch (kind, action) {
@@ -217,16 +248,16 @@ struct HomeRow: Identifiable, Hashable {
 }
 
 /// A titled section of the home graph (Rooms, Zones, Scenes, Triggers).
-struct HomeSection: Identifiable, Hashable {
-    var id: String { title }
-    let title: String
-    let rows: [HomeRow]
+public struct HomeSection: Identifiable, Hashable, Sendable {
+    public var id: String { title }
+    public let title: String
+    public let rows: [HomeRow]
 }
 
 /// Relative timestamps like "2 min ago" / "now", deterministic and pure so
 /// previews and tests stay stable.
-enum RelativeTime {
-    static func label(for date: Date, now: Date = Date()) -> String {
+public enum RelativeTime {
+    public static func label(for date: Date, now: Date = Date()) -> String {
         let seconds = max(0, now.timeIntervalSince(date))
         if seconds < 60 { return "now" }
         let minutes = Int(seconds) / 60

@@ -1,13 +1,12 @@
 import Foundation
 import Observation
-import NilesCore
 
 /// Each screen observes one of these protocols, never the store concretely.
 /// The in-memory implementation below is what previews render from; the later
 /// live-wiring task supplies a real store behind the same protocols.
 
 @MainActor
-protocol DashboardViewModel: Observable {
+public protocol DashboardViewModel: Observable {
     var homeName: String { get }
     var serverIsRunning: Bool { get }
     var endpoint: String { get }
@@ -21,7 +20,7 @@ protocol DashboardViewModel: Observable {
 }
 
 @MainActor
-protocol QueueViewModel: Observable {
+public protocol QueueViewModel: Observable {
     var proposals: [NilesProposal] { get }
     /// Proposal id -> decision in flight; present from the tap until the
     /// pipeline settles (or the decision fails and the card reverts).
@@ -48,7 +47,7 @@ protocol QueueViewModel: Observable {
 /// The direction of a decision whose pipeline round-trip is still running.
 /// Cards render an in-progress chip and disable their buttons until it
 /// settles, so a tap never looks dead while the pipeline works.
-enum ProposalDecision: Hashable {
+public enum ProposalDecision: Hashable, Sendable {
     case approving
     case denying
 }
@@ -69,12 +68,12 @@ extension QueueViewModel {
     /// A failed *decision* (the round-trip errored) leaves the proposal
     /// staged and drops the marker, so the row returns to the Queue with
     /// its error note (the #94 contract).
-    func isQueueVisible(_ proposal: NilesProposal) -> Bool {
+    public func isQueueVisible(_ proposal: NilesProposal) -> Bool {
         decisionsInFlight[proposal.id] == nil && proposal.isPending
     }
 
     /// The rows the Queue renders, in queue order.
-    var queueProposals: [NilesProposal] {
+    public var queueProposals: [NilesProposal] {
         proposals.filter { self.isQueueVisible($0) }
     }
 }
@@ -82,7 +81,7 @@ extension QueueViewModel {
 /// The Undo affordance's state on one executed Queue row. Tapping Undo
 /// applies the paired revert immediately — the tap IS the approval — and a
 /// refused undo renders its typed cause inline on the row.
-enum UndoState: Equatable {
+public enum UndoState: Equatable, Sendable {
     /// Undo shown, not running.
     case idle
     /// The revert is staging and executing.
@@ -97,7 +96,7 @@ enum UndoState: Equatable {
 }
 
 @MainActor
-protocol HomeGraphViewModel: Observable {
+public protocol HomeGraphViewModel: Observable {
     var sections: [HomeSection] { get }
     /// Stages a row's swipe action through the same proposal pipeline agents
     /// use — the proposal lands in the queue and nothing applies until the
@@ -108,27 +107,27 @@ protocol HomeGraphViewModel: Observable {
 /// One live MCP session of a paired agent, as the detail screen renders it:
 /// the client's own name and its timeline. Display-only; the token never
 /// reaches this layer.
-struct AgentSessionRow: Identifiable, Equatable {
-    let id: String
-    let clientName: String
-    let startedAt: Date
-    let lastAccessedAt: Date
+public struct AgentSessionRow: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let clientName: String
+    public let startedAt: Date
+    public let lastAccessedAt: Date
 }
 
 /// One row of the paired-agents list: a credential paired since launch.
 /// The token itself never reaches this layer — rows carry display-only
 /// fields.
-struct PairedAgentRow: Identifiable, Equatable {
-    let id: UUID
-    let name: String
+public struct PairedAgentRow: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let name: String
     /// When the credential was created.
-    let pairedAt: Date
+    public let pairedAt: Date
     /// Live sessions created by this agent's token, newest first.
-    let sessions: [AgentSessionRow]
+    public let sessions: [AgentSessionRow]
 }
 
 @MainActor
-protocol PairingViewModel: Observable {
+public protocol PairingViewModel: Observable {
     var endpoint: String { get }
     var transportName: String { get }
     /// The live six-digit code, when one is minted and unexpired. A challenge,
@@ -146,41 +145,41 @@ protocol PairingViewModel: Observable {
 /// only: approving transitions the local state machine, nothing more.
 @MainActor
 @Observable
-final class InMemoryNilesStore: DashboardViewModel, QueueViewModel, HomeGraphViewModel, PairingViewModel {
-    private(set) var serverIsRunning = true
-    let homeName = "Gerstman Home"
-    let endpoint = "http://192.168.1.24:8901/mcp"
-    let bonjourService = "_niles-mcp._tcp.local"
-    private(set) var connectedAgents: [AgentConnection] = []
+public final class InMemoryNilesStore: DashboardViewModel, QueueViewModel, HomeGraphViewModel, PairingViewModel {
+    public private(set) var serverIsRunning = true
+    public let homeName = "Gerstman Home"
+    public let endpoint = "http://192.168.1.24:8901/mcp"
+    public let bonjourService = "_niles-mcp._tcp.local"
+    public private(set) var connectedAgents: [AgentConnection] = []
 
     /// Previews render as consented: the in-memory store predates the consent
     /// sheet and must not be blocked by one.
-    var servingApproval: ServingApproval = .approved
+    public var servingApproval: ServingApproval = .approved
 
-    private(set) var proposals: [NilesProposal] = []
+    public private(set) var proposals: [NilesProposal] = []
     /// The in-memory store settles decisions synchronously, so nothing is
     /// ever in flight here.
-    let decisionsInFlight: [String: ProposalDecision] = [:]
+    public let decisionsInFlight: [String: ProposalDecision] = [:]
     /// Presentational: previews can seed decision failures to render the
     /// row-level error note; the fixture itself never fails a decision.
-    var decisionFailures: [String: String] = [:]
-    func clearDecisionFailure(_ id: String) { decisionFailures[id] = nil }
+    public var decisionFailures: [String: String] = [:]
+    public func clearDecisionFailure(_ id: String) { decisionFailures[id] = nil }
     /// Previews set this directly to render the Undo affordance states.
-    var undoStates: [String: UndoState] = [:]
-    var isApprovingAll = false
+    public var undoStates: [String: UndoState] = [:]
+    public var isApprovingAll = false
 
-    private(set) var sections: [HomeSection] = []
+    public private(set) var sections: [HomeSection] = []
 
-    let transportName = "Streamable HTTP"
-    private(set) var pairingCode: String?
-    private(set) var codeExpiresAt: Date?
-    private(set) var pairedAgents: [PairedAgentRow] = []
+    public let transportName = "Streamable HTTP"
+    public private(set) var pairingCode: String?
+    public private(set) var codeExpiresAt: Date?
+    public private(set) var pairedAgents: [PairedAgentRow] = []
 
-    var pendingProposals: [NilesProposal] {
+    public var pendingProposals: [NilesProposal] {
         proposals.filter(\.isPending)
     }
 
-    init(now: Date = Date()) {
+    public init(now: Date = Date()) {
         let minute: TimeInterval = 60
         pairingCode = "483920"
         codeExpiresAt = now.addingTimeInterval(30 * minute)
@@ -331,27 +330,27 @@ final class InMemoryNilesStore: DashboardViewModel, QueueViewModel, HomeGraphVie
         ]
     }
 
-    func setServerRunning(_ running: Bool) {
+    public func setServerRunning(_ running: Bool) {
         serverIsRunning = running
     }
 
-    func approve(_ id: String) {
+    public func approve(_ id: String) {
         decide(id, to: .approved)
     }
 
-    func deny(_ id: String) {
+    public func deny(_ id: String) {
         decide(id, to: .denied)
     }
 
     /// Presentational: staged rows flip to approved so previews react.
-    func approveAll() {
+    public func approveAll() {
         for proposal in proposals where proposal.isPending {
             decide(proposal.id, to: .approved)
         }
     }
 
     /// Presentational: previews render whatever `undoStates` was seeded with.
-    func undo(_ id: String) {}
+    public func undo(_ id: String) {}
 
     private func decide(_ id: String, to next: ProposalState) {
         guard let index = proposals.firstIndex(where: { $0.id == id }),
@@ -360,11 +359,11 @@ final class InMemoryNilesStore: DashboardViewModel, QueueViewModel, HomeGraphVie
     }
 
     /// Presentational: the row disappears; nothing is stored.
-    func revokeAgent(_ id: UUID) async {
+    public func revokeAgent(_ id: UUID) async {
         pairedAgents.removeAll { $0.id == id }
     }
 
-    func stage(row: HomeRow, action: HomeRowAction, newName: String?) async {
+    public func stage(row: HomeRow, action: HomeRowAction, newName: String?) async {
         // Presentational only: append the proposal the swipe would stage so
         // previews can show the queue badge reacting to a Home swipe.
         guard let request = row.stageRequest(for: action, newName: newName) else { return }
