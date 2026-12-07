@@ -1,7 +1,7 @@
 import Foundation
 import MCP
 import Network
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import UIKit
 #endif
 
@@ -21,7 +21,9 @@ public enum NilesBonjour {
         LaunchArguments.isCaptureFixture
     }
 
-    /// The device-qualified instance name, e.g. `Niles (Matthew's iPhone)`.
+    /// The device-qualified instance name, e.g. `Niles (Matthew's iPhone)`
+    /// on iOS or `Niles (Bedroom Apple TV)` on tvOS — so a phone and a TV
+    /// serving side by side are distinguishable in a Bonjour browse.
     /// Derived from the device's current name, so it stays stable across
     /// relaunches — it only changes if the user renames the device.
     ///
@@ -29,7 +31,8 @@ public enum NilesBonjour {
     /// the main actor, where those APIs are isolated in current SDKs.
     public static var instanceName: String {
         get async {
-            #if os(iOS)
+            #if os(iOS) || os(tvOS)
+            // tvOS exposes UIDevice like iOS, so the two share this branch.
             let deviceName = await UIDevice.current.name
             #elseif os(macOS)
             let deviceName = await Host.current().localizedName ?? ProcessInfo.processInfo.hostName

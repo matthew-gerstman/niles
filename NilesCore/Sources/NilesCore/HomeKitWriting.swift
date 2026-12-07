@@ -191,12 +191,20 @@ public enum HomeKitWriteError: Error, Equatable, Sendable {
     case duplicateName(String)
     /// The operation is malformed (e.g. an unknown service in a group diff).
     case invalidOperation(String)
+    /// The host platform's HomeKit SDK does not offer this operation. The
+    /// tvOS SDK marks the structural-mutation APIs (rooms, zones, scenes,
+    /// groups, triggers, accessory management) unavailable — reads,
+    /// characteristic writes, scene execution, and identify are the offered
+    /// surface there. Staging is unchanged, so the proposal still stages and
+    /// is decidable; executing it on tvOS records this as the failure.
+    case platformUnsupported(String)
 
     public var message: String {
         switch self {
         case .objectMissing(let detail): detail
         case .duplicateName(let detail): detail
         case .invalidOperation(let detail): detail
+        case .platformUnsupported(let detail): detail
         }
     }
 }

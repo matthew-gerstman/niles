@@ -18,6 +18,14 @@ import HomeKit
 ///
 /// `HMHome` and friends are not `Sendable`, so nothing here crosses an actor
 /// boundary: resolution and every call stay inside this actor.
+///
+/// Platform availability (tvOS): the tvOS SDK marks HomeKit's
+/// structural-mutation APIs unavailable — renames; room, zone, scene, group,
+/// and trigger changes; accessory management. What remains: reads,
+/// characteristic writes, scene execution, and identify. On tvOS the
+/// executor runs only those steps and refuses the rest with
+/// `HomeKitWriteError.platformUnsupported`; staging is unchanged, so the MCP
+/// tool surface stays identical and the refusal lands as recorded evidence.
 extension HomeManagerHomeKitService: HomeKitWriting {
     public func perform(_ operation: HomeKitOperation) async throws -> String? {
         try await waitForInitialLoad()
@@ -33,6 +41,7 @@ extension HomeManagerHomeKitService: HomeKitWriting {
 
     // MARK: Step execution
 
+#if !os(tvOS)
     /// Runs one resolved step, re-resolving ids against the live graph. The
     /// last step that created an object decides `perform`'s return id.
     private func run(_ step: DeviceWriteStep, in homes: [HMHome]) async throws -> String? {
@@ -298,7 +307,45 @@ extension HomeManagerHomeKitService: HomeKitWriting {
             return nil
         }
     }
+#endif
 
+#if os(tvOS)
+    /// tvOS executor. The tvOS SDK marks HomeKit's structural-mutation APIs
+    /// unavailable — renames; room, zone, scene, group, and trigger changes;
+    /// accessory management. What remains: reads, characteristic writes,
+    /// scene execution, and identify. Staging is unchanged (it validates
+    /// against the graph, never HomeKit), so the MCP tool surface stays
+    /// identical; a structural proposal approved on the TV fails execution
+    /// here, and the proposal store records why.
+    private func run(_ step: DeviceWriteStep, in homes: [HMHome]) async throws -> String? {
+        switch step {
+        case .writeCharacteristic(let homeId, let resolved):
+            let home = try Self.home(homeId, in: homes)
+            let characteristic = try Self.characteristic(resolved.characteristicId, in: home)
+            try await Self.write(
+                resolved.value, kind: resolved.kind, to: characteristic, named: resolved.characteristicType
+            )
+            return nil
+
+        case .executeActionSet(let homeId, let sceneId):
+            let home = try Self.home(homeId, in: homes)
+            try await Self.execute(try Self.actionSet(sceneId, in: home), in: home)
+            return nil
+
+        case .identifyAccessory(let homeId, let accessoryId):
+            let home = try Self.home(homeId, in: homes)
+            try await Self.identify(try Self.accessory(accessoryId, in: home))
+            return nil
+
+        default:
+            throw HomeKitWriteError.platformUnsupported(
+                "HomeKit on Apple TV offers reads, characteristic writes, and scene execution only — it cannot apply this change to the home. Approve this proposal from the iPhone app."
+            )
+        }
+    }
+#endif
+
+#if !os(tvOS)
     /// A newly added trigger must end up disabled. Whether HomeKit adds
     /// triggers enabled is not contractual, so read the live state and turn
     /// it off rather than assuming.
@@ -312,9 +359,11 @@ extension HomeManagerHomeKitService: HomeKitWriting {
         let scene = try actionSet(sceneId, in: home)
         try await add(scene, to: trigger)
     }
+#endif
 
     // MARK: Value and event construction
 
+#if !os(tvOS)
     /// The action to add, specialized by the characteristic's metadata the
     /// way the read side enumerates specializations back out.
     private static func writeAction(for resolved: ResolvedAction, in home: HMHome) throws -> HMAction {
@@ -326,6 +375,7 @@ extension HomeManagerHomeKitService: HomeKitWriting {
             return HMCharacteristicWriteAction<NSString>(characteristic: characteristic, targetValue: string)
         }
     }
+#endif
 
     /// The concrete Cocoa value a characteristic write hands HomeKit —
     /// NSNumber for the number family, NSString for strings. One rendering
@@ -366,6 +416,7 @@ extension HomeManagerHomeKitService: HomeKitWriting {
         }
     }
 
+#if !os(tvOS)
     /// Builds the trigger's events and, for presence triggers, the predicate
     /// HomeKit requires to evaluate them. Presence events evaluate every home
     /// user (`presenceUserType: .homeUsers`) — "someone is at home" vs.
@@ -421,6 +472,7 @@ extension HomeManagerHomeKitService: HomeKitWriting {
             )
         }
     }
+#endif
 
     /// The read side's identity for an existing action, for removal matching.
     private static func key(of action: HMAction) -> SceneActionKey? {
@@ -570,6 +622,7 @@ extension HomeManagerHomeKitService: HomeKitWriting {
         })
     }
 
+#if !os(tvOS)
     // MARK: - Continuation shell (no logic)
 
     private static func updateName(_ room: HMRoom, to name: String) async throws {
@@ -824,4 +877,47 @@ extension HomeManagerHomeKitService: HomeKitWriting {
             }
         }
     }
+#endif
+
+#if os(tvOS)
+    // MARK: - Continuation shell (tvOS: writes, scene execution, identify)
+
+    private static func identify(_ accessory: HMAccessory) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            accessory.identify { error in
+                if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+            }
+        }
+    }
+
+    private static func execute(_ actionSet: HMActionSet, in home: HMHome) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            home.executeActionSet(actionSet) { error in
+                if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+            }
+        }
+    }
+
+    /// A direct characteristic write — `HMCharacteristic.writeValue` with the
+    /// value rendered the way the metadata declares (the same rule
+    /// scene-action targets go through).
+    private static func write(
+        _ value: HomeKitValue, kind: DeviceHomeView.ValueKind, to characteristic: HMCharacteristic, named type: String
+    ) async throws {
+        switch try cocoaValue(value, kind: kind, characteristicType: type) {
+        case .number(let number):
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                characteristic.writeValue(number) { error in
+                    if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+                }
+            }
+        case .string(let string):
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                characteristic.writeValue(string) { error in
+                    if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+                }
+            }
+        }
+    }
+#endif
 }
