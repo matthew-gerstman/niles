@@ -1,12 +1,12 @@
 import Foundation
-import NilesCore
 
-/// A representative home for the simulator and previews.
-///
-/// The simulator cannot reach a real HomeKit database, so simulator builds run
-/// the proposal pipeline against `FakeHomeKitService` seeded from here — the
-/// same fake the unit tests use. Real-device builds use `HMHomeManager` instead.
-extension HomeGraph {
+// A representative home for the simulator and previews, shared by both
+// apps. (Moved from the iOS app target when the tvOS app needed the same
+// fixture; the simulator cannot reach a real HomeKit database, so simulator
+// builds run the proposal pipeline against `FakeHomeKitService` seeded from
+// here — the same fake the unit tests use. Real-device builds use
+// `HMHomeManager` instead.)
+public extension HomeGraph {
     static var demoFixture: HomeGraph {
         let home = Home(
             id: "home-1",

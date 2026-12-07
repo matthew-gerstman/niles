@@ -71,8 +71,59 @@ targets:
         # other contributors can override their own team without editing this file.
         DEVELOPMENT_TEAM: DVM2MJ6Z3Q
 
+  Niles-tvOS:
+    type: application
+    platform: tvOS
+    sources:
+      - path: Niles-tvOS
+    entitlements:
+      # A FRESH file, never a copy of Niles/Niles.entitlements — that one
+      # carries Matthew's uncommitted local device-build tweak (AGENTS.md).
+      path: Niles-tvOS/Niles-tvOS.entitlements
+      properties:
+        com.apple.developer.homekit: true
+        # Default access group. Simulator test hosts need an explicit keychain
+        # entitlement or SecItem fails with errSecMissingEntitlement (-34018).
+        keychain-access-groups:
+          - "$(AppIdentifierPrefix)com.gerstman.niles.tv"
+    info:
+      path: Niles-tvOS/Info.plist
+      properties:
+        CFBundleDisplayName: Niles
+        # Version values come from the target's build settings so this stays
+        # the single source of truth in project.yml.
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        # tvOS launch screen: the plain black field the ambient home rests on.
+        UILaunchScreen:
+          UIColorName: launch-black
+        # The orientation keys are iOS-specific and are deliberately absent —
+        # tvOS apps are fixed-landscape.
+        ITSAppUsesNonExemptEncryption: false
+        NSHomeKitUsageDescription: >-
+          Niles reads your home layout so agents can propose configuration
+          changes for your review, and applies changes you approve.
+        NSLocalNetworkUsageDescription: >-
+          Niles advertises an MCP server on your local network so agents on the
+          same network can discover and connect to it.
+        NSBonjourServices:
+          - "_niles-mcp._tcp"
+    dependencies:
+      - package: NilesCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.gerstman.niles.tv
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        # Team scoped to the app target, mirroring the iOS target.
+        DEVELOPMENT_TEAM: DVM2MJ6Z3Q
+
 schemes:
   Niles:
     build:
       targets:
         Niles: all
+  Niles-tvOS:
+    build:
+      targets:
+        Niles-tvOS: all

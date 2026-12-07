@@ -109,6 +109,11 @@ public enum LaunchArguments {
     /// even if a caller forgets to opt out.
     public static var isCaptureFixture: Bool {
         uiWideLayout != nil || uiCreasePosition != nil || uiHomeFixtures || uiActivityFixtures
+            // Seeding a queue or jumping straight to a proposal are capture
+            // flows too: a seeded instance shows a live pairing code and
+            // staged proposals, so it must never advertise as a real
+            // endpoint.
+            || uiSeedQueue != nil || uiProposalDetail != nil
     }
 
     // MARK: - Environment (not an argument)
