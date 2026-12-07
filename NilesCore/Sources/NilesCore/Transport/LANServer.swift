@@ -24,22 +24,30 @@ public enum NilesBonjour {
     /// The device-qualified instance name, e.g. `Niles (Matthew's iPhone)`.
     /// Derived from the device's current name, so it stays stable across
     /// relaunches — it only changes if the user renames the device.
+    ///
+    /// Async so the `UIDevice.current` / `Host.current()` read can hop to
+    /// the main actor, where those APIs are isolated in current SDKs.
     public static var instanceName: String {
-        #if os(iOS)
-        let deviceName = UIDevice.current.name
-        #elseif os(macOS)
-        let deviceName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
-        #else
-        let deviceName = ""
-        #endif
-        return deviceName.isEmpty ? baseName : "\(baseName) (\(deviceName))"
+        get async {
+            #if os(iOS)
+            let deviceName = await UIDevice.current.name
+            #elseif os(macOS)
+            let deviceName = await Host.current().localizedName ?? ProcessInfo.processInfo.hostName
+            #else
+            let deviceName = ""
+            #endif
+            return deviceName.isEmpty ? baseName : "\(baseName) (\(deviceName))"
+        }
     }
 
     /// The name a LANServer should advertise, or nil for a capture fixture —
     /// fixtures may serve locally but never advertise. This is LANServer's
     /// default, so fixture hygiene holds even if a caller forgets to opt out.
     public static var advertisedInstanceName: String? {
-        isCaptureFixture ? nil : instanceName
+        get async {
+            let fixture = isCaptureFixture
+            return fixture ? nil : await instanceName
+        }
     }
 
     /// Discovery keys agents read to use the server without out-of-band
@@ -103,11 +111,17 @@ public actor LANServer {
 
     public private(set) var state: State = .idle
 
+    /// - Parameters:
+    ///   - bonjourName: Bonjour instance name; nil (the default) resolves
+    ///     automatically at `start()` via `NilesBonjour.advertisedInstanceName`
+    ///     — a capture fixture resolves to no advertisement. Resolved there
+    ///     rather than here because the device-name read is main-actor-isolated
+    ///     and `start()` is async.
     public init(
         gateway: MCPGateway,
         pairingService: PairingService? = nil,
         port: UInt16 = LANServer.defaultPort,
-        bonjourName: String? = NilesBonjour.advertisedInstanceName,
+        bonjourName: String? = nil,
         bonjourType: String? = NilesBonjour.serviceType
     ) {
         self.gateway = gateway
@@ -134,9 +148,15 @@ public actor LANServer {
         // at all, never a default-named one. The TXT record tells agents where the
         // MCP and pairing endpoints live without out-of-band documentation. The
         // app's Info.plist declares the type in NSBonjourServices (local-network prompt).
-        if let bonjourName, let bonjourType {
+        let resolvedName: String?
+        if let bonjourName {
+            resolvedName = bonjourName
+        } else {
+            resolvedName = await NilesBonjour.advertisedInstanceName
+        }
+        if let resolvedName, let bonjourType {
             listener.service = NWListener.Service(
-                name: bonjourName,
+                name: resolvedName,
                 type: bonjourType,
                 txtRecord: NilesBonjour.serviceTXT
             )
