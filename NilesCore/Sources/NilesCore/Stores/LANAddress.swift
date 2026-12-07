@@ -2,11 +2,11 @@ import Foundation
 
 /// The LAN address agents connect to, for the endpoint shown on the
 /// dashboard and pairing screens.
-enum LANAddress {
+public enum LANAddress {
     /// The first IPv4 address of a physical interface (en0 preferred, then any
     /// other non-loopback), or nil when none is up. Not synchronized with
     /// interface changes; the dashboard refreshes it on every poll.
-    static var primaryIPv4: String? {
+    public static var primaryIPv4: String? {
         var rawAddress: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&rawAddress) == 0, let first = rawAddress else { return nil }
         defer { freeifaddrs(first) }

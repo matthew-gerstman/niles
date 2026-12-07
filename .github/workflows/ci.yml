@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request: {}
+
+jobs:
+  nilescore-tests:
+    name: NilesCore tests (iOS Simulator)
+    # macOS runner: the suite needs the iOS Simulator SDK (HomeKit is not in
+    # the macOS SDK — see NilesCore/Package.swift).
+    runs-on: macos-15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install xcodegen
+        run: brew install xcodegen
+
+      # The project is generated, never committed (AGENTS.md). Generating it
+      # here keeps project.yml honest on every change.
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      # Run from the package directory so xcodebuild resolves the package's
+      # own NilesCore scheme, not the app project (the app scheme has no test
+      # action). DerivedData stays inside the checkout. The grep after the
+      # pipe pins success to the reported result, not the pipeline's exit.
+      - name: Run NilesCore test suite
+        working-directory: NilesCore
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -scheme NilesCore \
+            -destination 'platform=iOS Simulator,name=iPhone 16' \
+            -derivedDataPath .build/DerivedData \
+            | tee test.log
+          grep -q "\*\* TEST SUCCEEDED \*\*" test.log

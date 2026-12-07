@@ -1,15 +1,16 @@
 import Foundation
-import NilesCore
 import Observation
 import OSLog
+#if canImport(UIKit)
 import UIKit
+#endif
 
 /// The persisted answer to the first-open serving consent prompt. The state
 /// space is fixed by the serving-consent spec: `unset` (fresh install) means
 /// prompt on open; `approved` means serve when foregrounded unless the user
 /// stopped the server; `denied` means never serve automatically — the Serving
 /// toggle is the only re-enable path. Denial is never re-prompted.
-enum ServingApproval: String {
+public enum ServingApproval: String {
     case unset
     case approved
     case denied
@@ -28,39 +29,39 @@ enum ServingApproval: String {
 /// methods below.
 @MainActor
 @Observable
-final class LiveDashboardStore: DashboardViewModel {
+public final class LiveDashboardStore: DashboardViewModel {
 
-    private(set) var homeName = "No home"
-    private(set) var serverIsRunning = false
-    private(set) var endpoint = ""
-    private(set) var bonjourService = "\(NilesBonjour.serviceType).local"
-    private(set) var connectedAgents: [AgentConnection] = []
+    public private(set) var homeName = "No home"
+    public private(set) var serverIsRunning = false
+    public private(set) var endpoint = ""
+    public private(set) var bonjourService = "\(NilesBonjour.serviceType).local"
+    public private(set) var connectedAgents: [AgentConnection] = []
 
     /// The user's kill switch (spec: the server toggle doubles as one). While
     /// set, foregrounding the app does not restart serving.
-    private(set) var userStoppedServer = false
+    public private(set) var userStoppedServer = false
 
     /// The consent answer, persisted across launches (defaults). Written by
     /// `setServerRunning` and the consent sheet's answer; read by the scene
     /// handoff's serving guard and the first-open sheet's presentation.
-    private(set) var servingApproval: ServingApproval = LiveDashboardStore.loadApproval()
+    public private(set) var servingApproval: ServingApproval = LiveDashboardStore.loadApproval()
 
     /// The scene-handoff serving guard: foregrounded AND consented AND not
     /// user-stopped. One gate — `LANServer.start()` binds the port and
     /// registers `_niles-mcp._tcp` atomically.
-    var mayAutoServe: Bool {
+    public var mayAutoServe: Bool {
         servingApproval == .approved && !userStoppedServer
     }
 
     /// The consent sheet presents until the question is answered (first open
     /// on a fresh install; the persisted answer is never re-asked).
-    var needsServingConsent: Bool {
+    public var needsServingConsent: Bool {
         servingApproval == .unset
     }
 
     /// Set from the scene phase handoff in `LiveNilesStore.handleScene(isActive:)`;
     /// the keep-awake policy only holds the screen up while the app is frontmost.
-    private(set) var isAppActive = false
+    public private(set) var isAppActive = false
 
     private let coordinator: ServerCoordinator
 
@@ -68,11 +69,11 @@ final class LiveDashboardStore: DashboardViewModel {
     /// Weak: the root holds its stores strongly, and both live for the
     /// process lifetime — the reference is wired at the end of the root's
     /// init, before any action can run.
-    weak var root: LiveNilesStore?
+    public weak var root: LiveNilesStore?
 
     private let logger = Logger(subsystem: "com.gerstman.niles", category: "live-dashboard")
 
-    init(coordinator: ServerCoordinator) {
+    public init(coordinator: ServerCoordinator) {
         self.coordinator = coordinator
         endpoint = "http://\(LANAddress.primaryIPv4 ?? "127.0.0.1"):\(LANServer.defaultPort)/mcp"
     }
@@ -84,7 +85,7 @@ final class LiveDashboardStore: DashboardViewModel {
     /// toggle is also a consent surface: turning it on records approval,
     /// off records denial — both persisted, so a relaunch never auto-serves
     /// after the user switched serving off.
-    func setServerRunning(_ running: Bool) {
+    public func setServerRunning(_ running: Bool) {
         userStoppedServer = !running
         setServingApproval(running ? .approved : .denied)
         serverIsRunning = running
@@ -103,14 +104,14 @@ final class LiveDashboardStore: DashboardViewModel {
     /// The consent sheet's Approve action: records approval and starts
     /// serving immediately — the user action that anchors the iOS
     /// local-network permission prompt.
-    func recordServingConsentApproved() {
+    public func recordServingConsentApproved() {
         setServingApproval(.approved)
         setServerRunning(true)
     }
 
     /// The consent sheet's Not Now action: records denial. Serving stays
     /// off and the prompt never returns; the Serving toggle re-enables.
-    func recordServingConsentDenied() {
+    public func recordServingConsentDenied() {
         setServingApproval(.denied)
     }
 
@@ -146,7 +147,7 @@ final class LiveDashboardStore: DashboardViewModel {
     /// The scene-phase handoff's active flag, mirrored here so the keep-awake
     /// policy evaluates with the same inputs the monolithic store used. The
     /// policy itself is applied by the handoff's trailing refresh.
-    func applySceneActive(_ active: Bool) {
+    public func applySceneActive(_ active: Bool) {
         isAppActive = active
     }
 
@@ -154,13 +155,13 @@ final class LiveDashboardStore: DashboardViewModel {
 
     /// The endpoint and serving state, in the refresh order the monolithic
     /// store used (endpoint, serving state, then the keep-awake policy).
-    func applyServerState() {
+    public func applyServerState() {
         endpoint = "http://\(LANAddress.primaryIPv4 ?? "127.0.0.1"):\(LANServer.defaultPort)/mcp"
         serverIsRunning = coordinator.status.isRunning
         applyIdleTimerPolicy()
     }
 
-    func applySessions(_ sessions: [MCPGateway.SessionInfo]) {
+    public func applySessions(_ sessions: [MCPGateway.SessionInfo]) {
         connectedAgents = sessions.map { session in
             AgentConnection(
                 name: session.clientName ?? "Unknown client",
@@ -170,16 +171,19 @@ final class LiveDashboardStore: DashboardViewModel {
         }
     }
 
-    func applyHomeName(_ name: String) {
+    public func applyHomeName(_ name: String) {
         homeName = name
     }
 
     /// Serving keeps the screen awake (a locked phone suspends the LAN
     /// server); stopping the server or backgrounding restores normal auto-lock.
+    /// The UIApplication site is iOS-only — a TV's display is on by premise.
     private func applyIdleTimerPolicy() {
+#if os(iOS)
         UIApplication.shared.isIdleTimerDisabled = IdleTimerPolicy.shouldKeepScreenAwake(
             isServing: serverIsRunning,
             isAppActive: isAppActive
         )
+#endif
     }
 }

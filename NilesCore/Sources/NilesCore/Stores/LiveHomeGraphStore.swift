@@ -1,8 +1,9 @@
 import Foundation
-import NilesCore
 import Observation
 import OSLog
+#if canImport(UIKit)
 import UIKit
+#endif
 
 /// The home graph's read-only sections and the swipe-to-stage entry: the
 /// `HomeGraphViewModel` seam of the former monolithic `LiveNilesStore`
@@ -12,9 +13,9 @@ import UIKit
 /// fan-out — through `applySections`; the stage action is this store's own.
 @MainActor
 @Observable
-final class LiveHomeGraphStore: HomeGraphViewModel {
+public final class LiveHomeGraphStore: HomeGraphViewModel {
 
-    private(set) var sections: [HomeSection] = []
+    public private(set) var sections: [HomeSection] = []
 
     private let coordinator: ServerCoordinator
 
@@ -22,11 +23,11 @@ final class LiveHomeGraphStore: HomeGraphViewModel {
     /// Weak: the root holds its stores strongly, and both live for the
     /// process lifetime — the reference is wired at the end of the root's
     /// init, before any swipe can run.
-    weak var root: LiveNilesStore?
+    public weak var root: LiveNilesStore?
 
     private let logger = Logger(subsystem: "com.gerstman.niles", category: "live-home-graph")
 
-    init(coordinator: ServerCoordinator) {
+    public init(coordinator: ServerCoordinator) {
         self.coordinator = coordinator
     }
 
@@ -35,7 +36,7 @@ final class LiveHomeGraphStore: HomeGraphViewModel {
     /// Stages a Home row's swipe action through the same public store path
     /// the agent write tools use, so the swipe produces a normal proposal in
     /// the queue and nothing touches HomeKit until it is approved.
-    func stage(row: HomeRow, action: HomeRowAction, newName: String? = nil) async {
+    public func stage(row: HomeRow, action: HomeRowAction, newName: String? = nil) async {
         guard let request = row.stageRequest(for: action, newName: newName) else {
             logger.error("No write tool maps to \(String(describing: action), privacy: .public) on “\(row.name, privacy: .public)”")
             return
@@ -50,7 +51,11 @@ final class LiveHomeGraphStore: HomeGraphViewModel {
             // before the next refresh fills unknown ids with a client name.
             root?.setAgentName("You", for: proposal.id)
             await root?.refresh()
+            // Haptics are an iPhone affordance — the package compiles for
+            // platforms without them (tvOS).
+#if os(iOS)
             UINotificationFeedbackGenerator().notificationOccurred(.success)
+#endif
         } catch {
             // Staging rejections (validation, HomeKit state) surface here;
             // nothing was applied either way — the queue stays authoritative.
@@ -60,7 +65,7 @@ final class LiveHomeGraphStore: HomeGraphViewModel {
 
     // MARK: - Poll fan-out (called only by LiveNilesStore.refresh)
 
-    func applySections(_ refreshed: [HomeSection]) {
+    public func applySections(_ refreshed: [HomeSection]) {
         sections = refreshed
     }
 }

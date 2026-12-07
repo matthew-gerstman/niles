@@ -1,5 +1,4 @@
 import Foundation
-import NilesCore
 import Observation
 import OSLog
 
@@ -25,24 +24,24 @@ import OSLog
 /// to the stores. Every read is in-memory and cheap.
 @MainActor
 @Observable
-final class LiveNilesStore {
+public final class LiveNilesStore {
 
     // MARK: - Focused stores
 
-    let dashboard: LiveDashboardStore
-    let queue: LiveQueueStore
-    let homeGraph: LiveHomeGraphStore
-    let pairing: LivePairingStore
+    public let dashboard: LiveDashboardStore
+    public let queue: LiveQueueStore
+    public let homeGraph: LiveHomeGraphStore
+    public let pairing: LivePairingStore
 
     // MARK: - Engine
 
     /// Internal, not private: the simulator QA fixtures live in an
     /// extension over this type in another file and drive the coordinator
     /// and the log directly (they were private methods of the monolith).
-    let coordinator: ServerCoordinator
+    public let coordinator: ServerCoordinator
     private let notifier: ProposalNotifier
     private let pollInterval: Duration
-    let logger = Logger(subsystem: "com.gerstman.niles", category: "live-store")
+    public let logger = Logger(subsystem: "com.gerstman.niles", category: "live-store")
 
     private var pollingTask: Task<Void, Never>?
     /// Last-seen proposal state per id — the poll diff that turns state
@@ -50,13 +49,13 @@ final class LiveNilesStore {
     private var recordedStates: [String: ProposalState] = [:]
     /// Proposal id -> the agent that staged it, attributed from the newest
     /// session at detection time. In-memory only, like the proposal store.
-    private(set) var agentNamesByProposal: [String: String] = [:]
+    public private(set) var agentNamesByProposal: [String: String] = [:]
     /// The first refresh seeds every proposal already in the store (e.g. ones
     /// staged before a background/foreground cycle) without notifying — only
     /// arrivals after launch get banners.
     private var hasSeededExistingProposals = false
 
-    init(
+    public init(
         coordinator: ServerCoordinator,
         notifier: ProposalNotifier,
         tokenStore: any TokenStoring = KeychainTokenStore(),
@@ -84,7 +83,7 @@ final class LiveNilesStore {
     // MARK: - Lifecycle
 
     /// Begins polling. Idempotent.
-    func start() {
+    public func start() {
         guard pollingTask == nil else { return }
         pollingTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -94,7 +93,7 @@ final class LiveNilesStore {
         }
     }
 
-    func stop() {
+    public func stop() {
         pollingTask?.cancel()
         pollingTask = nil
     }
@@ -102,7 +101,7 @@ final class LiveNilesStore {
     /// Scene-phase handoff from the app entry: active means serving only
     /// with recorded consent (the first-open approval, `mayAutoServe`), and
     /// never over the user's kill switch; anything else stops the server.
-    func handleScene(isActive: Bool) async {
+    public func handleScene(isActive: Bool) async {
         dashboard.applySceneActive(isActive)
         if isActive {
             // Before anything can stage, decide, or even poll: revalidate
@@ -130,7 +129,7 @@ final class LiveNilesStore {
     /// graph, fanning out to the focused stores in the same order the
     /// monolithic store used. Read failures keep the previous content and
     /// are logged — a transient snapshot error must not blank the screens.
-    func refresh() async {
+    public func refresh() async {
         dashboard.applyServerState()
 
         let sessions = await coordinator.sessionInfos()
@@ -260,13 +259,13 @@ final class LiveNilesStore {
     // MARK: - Shared poll bookkeeping (read by the focused stores)
 
     /// The agent a proposal is attributed to, as recorded at detection time.
-    func agentName(for proposalId: String) -> String? {
+    public func agentName(for proposalId: String) -> String? {
         agentNamesByProposal[proposalId]
     }
 
     /// Attributes a human action before the next refresh fills unknown ids
     /// with a client name.
-    func setAgentName(_ name: String, for proposalId: String) {
+    public func setAgentName(_ name: String, for proposalId: String) {
         agentNamesByProposal[proposalId] = name
     }
 
@@ -401,7 +400,7 @@ final class LiveNilesStore {
 }
 
 extension ProposalDiffLine.Kind {
-    init(_ kind: ProposalCardLine.Kind) {
+    public init(_ kind: ProposalCardLine.Kind) {
         switch kind {
         case .add: self = .add
         case .remove: self = .remove
@@ -412,7 +411,7 @@ extension ProposalDiffLine.Kind {
 }
 
 extension ServerCoordinator.Status {
-    var isRunning: Bool {
+    public var isRunning: Bool {
         if case .running = self { return true }
         return false
     }

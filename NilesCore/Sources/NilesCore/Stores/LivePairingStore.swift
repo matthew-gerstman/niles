@@ -1,5 +1,4 @@
 import Foundation
-import NilesCore
 import Observation
 import OSLog
 
@@ -12,18 +11,18 @@ import OSLog
 /// challenge after expiry, a successful exchange, or an attempt-cap burn.
 @MainActor
 @Observable
-final class LivePairingStore: PairingViewModel {
+public final class LivePairingStore: PairingViewModel {
 
-    let transportName = "Streamable HTTP"
+    public let transportName = "Streamable HTTP"
     /// The serving endpoint, recomputed on every refresh (the LAN IP can
     /// change); the pairing prompt and the Server row render it.
-    private(set) var endpoint = "http://\(LANAddress.primaryIPv4 ?? "127.0.0.1"):\(LANServer.defaultPort)/mcp"
+    public private(set) var endpoint = "http://\(LANAddress.primaryIPv4 ?? "127.0.0.1"):\(LANServer.defaultPort)/mcp"
     /// The live six-digit code, or `nil` between mint failures. Auto-minted
     /// whenever refresh finds none — after expiry, a successful exchange, or
     /// an attempt-cap burn — so the card always shows a fresh challenge.
-    private(set) var pairingCode: String?
-    private(set) var codeExpiresAt: Date?
-    private(set) var pairedAgents: [PairedAgentRow] = []
+    public private(set) var pairingCode: String?
+    public private(set) var codeExpiresAt: Date?
+    public private(set) var pairedAgents: [PairedAgentRow] = []
 
     private let coordinator: ServerCoordinator
     private let tokenStore: any TokenStoring
@@ -33,7 +32,7 @@ final class LivePairingStore: PairingViewModel {
 
     private let logger = Logger(subsystem: "com.gerstman.niles", category: "live-pairing")
 
-    init(coordinator: ServerCoordinator, tokenStore: any TokenStoring) {
+    public init(coordinator: ServerCoordinator, tokenStore: any TokenStoring) {
         self.coordinator = coordinator
         self.tokenStore = tokenStore
     }
@@ -43,7 +42,7 @@ final class LivePairingStore: PairingViewModel {
     /// Revocation: delete the credential, then close any live session the
     /// agent's token created. A failed deletion keeps the session — no half
     /// revocation where the credential outlives the connection it guards.
-    func revokeAgent(_ id: UUID) async {
+    public func revokeAgent(_ id: UUID) async {
         do {
             try tokenStore.revoke(id: id)
             await coordinator.closeSessions(tokenId: id)
@@ -59,7 +58,7 @@ final class LivePairingStore: PairingViewModel {
     /// none — expiry, a successful exchange, and an attempt-cap burn all land
     /// here, so foreground-after-expiry shows a fresh one) and the paired
     /// credentials with what the live sessions say about them.
-    func refreshState(sessions: [MCPGateway.SessionInfo]) async {
+    public func refreshState(sessions: [MCPGateway.SessionInfo]) async {
         endpoint = "http://\(LANAddress.primaryIPv4 ?? "127.0.0.1"):\(LANServer.defaultPort)/mcp"
         await mintPairingCode()
         if let code = await coordinator.pairingCodes.activeCode() {
@@ -96,7 +95,7 @@ final class LivePairingStore: PairingViewModel {
     /// credentials paired since `launchedAt` appear: the Home list is a
     /// review of pairings that happened this session, not a credential
     /// inventory. Unnamed agents render as "Agent".
-    static func pairedAgentRows(
+    public static func pairedAgentRows(
         agents: [PairedAgent],
         sessions: [MCPGateway.SessionInfo],
         launchedAt: Date
