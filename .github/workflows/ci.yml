@@ -7,12 +7,22 @@ on:
 
 jobs:
   nilescore-tests:
-    name: NilesCore tests (iOS Simulator)
-    # macOS runner: the suite needs the iOS Simulator SDK (HomeKit is not in
-    # the macOS SDK — see NilesCore/Package.swift).
+    name: NilesCore tests (${{ matrix.name }})
+    # macOS runner: the suite needs the iOS/tvOS Simulator SDKs (HomeKit is
+    # not in the macOS SDK — see NilesCore/Package.swift). The tvOS entry
+    # keeps the package's tvOS platform (added for the tvOS app) compiling
+    # and passing on every change.
     runs-on: macos-15
     env:
       DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: iOS Simulator
+            destination: platform=iOS Simulator,name=iPhone 16
+          - name: tvOS Simulator
+            destination: platform=tvOS Simulator,name=Apple TV 4K (3rd generation)
     steps:
       - uses: actions/checkout@v4
 
@@ -34,7 +44,7 @@ jobs:
           set -o pipefail
           xcodebuild test \
             -scheme NilesCore \
-            -destination 'platform=iOS Simulator,name=iPhone 16' \
+            -destination '${{ matrix.destination }}' \
             -derivedDataPath .build/DerivedData \
             | tee test.log
           grep -q "\*\* TEST SUCCEEDED \*\*" test.log

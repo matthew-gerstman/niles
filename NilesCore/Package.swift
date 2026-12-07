@@ -8,11 +8,11 @@ import PackageDescription
 /// `Value` type never appears in the app-facing API.
 let package = Package(
     name: "NilesCore",
-    // iOS 17 is the app's floor. Standalone verification builds against the
-    // iOS Simulator SDK via a destination file — HomeKit does not exist in
-    // the macOS SDK, so there is no meaningful Mac-host build of this
-    // package.
-    platforms: [.iOS(.v17)],
+    // iOS 17 is the app's floor; tvOS matches it so the tvOS app links the
+    // same package. Standalone verification builds against the iOS or tvOS
+    // Simulator SDK — HomeKit does not exist in the macOS SDK, so there is
+    // no meaningful Mac-host build of this package.
+    platforms: [.iOS(.v17), .tvOS(.v17)],
     products: [
         // Static: the single app consumer embeds NilesCore's code directly in
         // its binary. Dynamic linking here shipped a device build whose bundle
@@ -34,11 +34,12 @@ let package = Package(
             dependencies: [.product(name: "MCP", package: "swift-sdk")]
         ),
         // The staging-validation suite (PR #15's validation-test pattern):
-        // pure fixtures over FakeHomeKitService — no HMHomeManager. The
-        // package has no CI; run against the iOS Simulator SDK (HomeKit is
-        // not in the macOS SDK):
+        // pure fixtures over FakeHomeKitService — no HMHomeManager. Run via
+        // xcodebuild against a simulator destination (HomeKit is not in the
+        // macOS SDK); CI runs both destinations (.github/workflows/ci.yml):
         //   xcodebuild test -scheme NilesCore \
-        //     -destination 'platform=iOS Simulator,name=iPhone 17'
+        //     -destination 'platform=iOS Simulator,name=iPhone 16' \
+        //     -destination 'platform=tvOS Simulator,name=Apple TV 4K (3rd generation)'
         .testTarget(
             name: "NilesCoreTests",
             dependencies: ["NilesCore"]

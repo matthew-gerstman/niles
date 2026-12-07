@@ -58,6 +58,12 @@ public final class ProposalNotifier: NSObject, UNUserNotificationCenterDelegate,
     /// Posts the arrival banner for one staged proposal.
     public func proposalArrived(title: String, summary: String) {
         guard !isDisabled else { return }
+        #if os(tvOS)
+        // The tvOS SDK makes notification content (title/subtitle/body/sound)
+        // unavailable — the TV has no notification surface. On tvOS the queue
+        // UI is the whole screen, so the arrival surfaces there; log instead.
+        logger.notice("Proposal arrived: \(title, privacy: .public)")
+        #else
         let content = UNMutableNotificationContent()
         content.title = "Proposal from an agent"
         content.subtitle = title
@@ -69,6 +75,7 @@ public final class ProposalNotifier: NSObject, UNUserNotificationCenterDelegate,
                 logger.error("Failed to post proposal notification: \(error.localizedDescription)")
             }
         }
+        #endif
     }
 
     /// Present banners in-app while foregrounded — Niles never serves in the
