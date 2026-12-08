@@ -65,17 +65,41 @@ struct TVQueueShelf: View {
     }
 
     /// The horizontal card shelf. Focus IS selection: the focused card's
-    /// diff and evidence render in the pane below.
+    /// diff and evidence render in the pane below. Each card is a focus
+    /// target bound to `focusedId`; moving focus to a card selects it, and
+    /// the tap gesture keeps mouse/simulator QA working.
     private var shelf: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 28) {
                 ForEach(reviewable) { proposal in
-                    TVProposalCard(proposal: proposal, isSelected: selectedId == proposal.id)
+                    TVProposalCard(proposal: proposal, isSelected: selection == proposal.id)
+                        .focusable()
+                        .focused($focusedId, equals: proposal.id)
                         .onTapGesture { selectedId = proposal.id }
                 }
             }
             .padding(.vertical, 8)
         }
+        // Focus IS selection: following focus onto a card selects it. Focus
+        // leaving the cards (down to a detail-pane button) leaves the
+        // selection in place — nil here means "elsewhere", not "nothing".
+        .onChange(of: focusedId) { _, focused in
+            guard let focused else { return }
+            selectedId = focused
+        }
+        // Seed the focus engine: on first content (or when the queue loads
+        // in after appear) the launch-argument target — else the first
+        // card — takes focus, which selects it.
+        .onAppear { seedFocus() }
+        .onChange(of: reviewable.map(\.id)) { _, _ in seedFocus() }
+    }
+
+    /// Give the focus engine a starting card once the shelf has content:
+    /// the resolved launch-argument jump target, else the first card. Only
+    /// when focus is unset — afterwards focus alone drives selection.
+    private func seedFocus() {
+        guard focusedId == nil, !reviewable.isEmpty else { return }
+        focusedId = resolvedSelection ?? reviewable[0].id
     }
 
     @State private var selectedId: String?
@@ -92,8 +116,14 @@ struct TVQueueShelf: View {
             ?? reviewable.first { $0.tool == target })?.id
     }
 
+    /// What the detail pane shows: an explicit selection (tap or focus),
+    /// else the launch-argument jump target.
+    private var selection: String? {
+        selectedId ?? resolvedSelection
+    }
+
     private var selected: NilesProposal? {
-        reviewable.first { $0.id == (selectedId ?? resolvedSelection) }
+        reviewable.first { $0.id == selection }
     }
 
     private var detailPane: some View {
