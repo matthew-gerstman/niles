@@ -1,3 +1,5 @@
+[![TestFlight Beta](https://img.shields.io/badge/TestFlight-Join_the_Beta-blue?logo=testflight)](https://testflight.apple.com/join/tJcPZYMv)
+
 # Niles
 
 Niles is an iPhone app that runs a [Model Context Protocol](https://modelcontextprotocol.io) server for your Apple Home. Any AI agent on your local network can read your home's configuration — homes, rooms, zones, scenes, service groups, triggers, accessories — and stage changes, while every write waits for explicit approval in the app.
