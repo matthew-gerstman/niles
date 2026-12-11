@@ -88,6 +88,10 @@ For changes that genuinely depend on each other — a rename whose new object id
 
 Triggers are **created disabled** — both `create` kinds (`timer`, `event`) and the deprecated `create_timer_trigger` / `create_event_trigger`. Enabling is **always its own proposal** (`set_trigger_state`) and its own human decision; an automation can never silently start running, and no other tool changes an automation's armed state. Stage creation and arming as two separate proposals, and leave a trigger disabled unless the human asked to arm it.
 
+### Undo is staged, not executed
+
+`create(kind: "undo", proposalId:)` stages the paired revert of an **executed** proposal — the revert itself waits for a human approval like any write; the agent can never apply one. A diverged home refuses with the divergences named (`undoConflict`); scene executions, never-executed proposals, and already-undone proposals refuse with `notRevertable`. Prefer `execute_scene`/`stage_batch` over their `create` kind spellings (`scene-execution`/`batch`) — same resources, friendlier wrappers.
+
 ## 5. Tool surface
 
 40 tools are registered. 13 are the current surface; 27 carry **DEPRECATED** markers in their own descriptions — fully functional, listed for compatibility, each one naming its unified replacement.
@@ -98,7 +102,7 @@ Triggers are **created disabled** — both `create` kinds (`timer`, `event`) and
 
 | Tool | Args | Notes |
 |---|---|---|
-| `create` | `kind` (room·zone·scene·group·timer·event), `homeId`, `name`, payload per kind | payload: `actions` (scenes), `serviceIds` (groups), `fireDate`/`recurrence` (timers), `events`/`endEvents`/`executeOnce`/`sceneId` (event triggers) |
+| `create` | `kind` (room·zone·scene·group·timer·event·scene-execution·undo·batch), `homeId`, `name`, payload per kind | payload: `actions` (scenes), `serviceIds` (groups), `fireDate`/`recurrence` (timers), `events`/`endEvents`/`executeOnce`/`sceneId` (event triggers); action resources: `sceneId` (scene-execution), `proposalId` (undo), `operations` (batch) |
 | `update` | `entityId`, `members?`·`rooms?`·`actions?`·`events`/`endEvents`/`recurrences`/`executeOnce`/`sceneId?` | declarative replace; groups·zones·scenes·event triggers |
 | `rename` | `entityId`, `newName` | room, zone, scene, group, accessory |
 | `delete` | `entityId`, `deleteLinkedTriggers?` | destructive; per-type consequences on the review card |

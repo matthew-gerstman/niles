@@ -144,6 +144,17 @@ public actor ProposalStore {
     /// Plans and stores one proposal for a write-tool call. Invalid requests
     /// throw before a proposal exists — the human never sees them.
     public func stage(tool: String, arguments: [String: ToolArgument]?) async throws -> Proposal {
+        // Undo is a resource (create(.undo, proposalId)) whose plan is the
+        // executed proposal's stored RevertPlan — the pure planner cannot
+        // build it, so the store routes it here before the generic path. A
+        // kind-undo call without a proposal id falls through and fails with
+        // the planner's precise missing-argument error.
+        if let undoId = ResourceRegistry.undoResourceId(tool: tool, arguments: arguments) {
+            return try await stageUndo(proposalId: undoId)
+        }
+        if let batch = try ResourceRegistry.batchMembers(tool: tool, arguments: arguments) {
+            return try await stageBatch(batch)
+        }
         let graph: HomeGraph
         do {
             graph = try await homeKit.snapshot()
@@ -277,6 +288,28 @@ public actor ProposalStore {
     /// returns, inside the same forward-only run and read back by the same
     /// evidence.
     public func approve(id: String, memberRestore: MemberRestore? = nil) async throws -> Proposal {
+        // A revert proposal approved from the queue — the agent-facing
+        // staged undo — takes the original plan's member restore (members
+        // of objects this execution re-creates) and re-runs its conflict
+        // check: the home may have diverged between staging and approval,
+        // and a revert that would not be safe refuses here, applying
+        // nothing and leaving the proposal staged.
+        var memberRestore = memberRestore
+        var undoesProposal: String?
+        if let original = proposals.first(where: { $0.id == id })?.revertsProposalId {
+            undoesProposal = original
+            if memberRestore == nil {
+                memberRestore = revertPlans[original]?.memberRestore
+            }
+            if let plan = revertPlans[original] {
+                if let current = try? await homeKit.snapshot() {
+                    let divergences = plan.conflicts(in: current)
+                    guard divergences.isEmpty else {
+                        throw ProposalStoreError.undoConflict(id: id, divergences: divergences)
+                    }
+                }
+            }
+        }
         // The pre-execution state a revert would restore, captured at
         // execution time — before the first operation runs. A read failure
         // costs undo coverage, never execution.
@@ -358,13 +391,20 @@ public actor ProposalStore {
         // Only a clean execution offers undo: a failed one applied an
         // unknown prefix of its operations, and no plan can honestly
         // describe the partial state. Both snapshots read, the paired
-        // revert is built and kept for the undo flow.
-        if approved.state == .executed, let preGraph,
-           let postGraph = try? await homeKit.snapshot(),
-           let plan = RevertPlanBuilder.plan(
-               operations: executedOperations, createdIds: recordedCreatedIds,
-               preGraph: preGraph, postGraph: postGraph
-           ) {
+        // revert is built and kept for the undo flow — unless this was
+        // itself a revert: no undo of an undo, and a spent plan must never
+        // fire twice.
+        if approved.state == .executed, let original = undoesProposal {
+            // The revert applied: the original is now undone and its plan
+            // is spent. The revert's own plan is not built.
+            revertPlans[original] = nil
+            persistSnapshot()
+        } else if approved.state == .executed, let preGraph,
+            let postGraph = try? await homeKit.snapshot(),
+            let plan = RevertPlanBuilder.plan(
+                operations: executedOperations, createdIds: recordedCreatedIds,
+                preGraph: preGraph, postGraph: postGraph
+            ) {
             revertPlans[id] = plan
             persistSnapshot()
         }
@@ -380,21 +420,22 @@ public actor ProposalStore {
 
     // MARK: - Undo and batch approval
 
-    /// Undoes an executed proposal: its paired revert stages as a normal
-    /// forward-only proposal and executes immediately — the Undo tap IS the
-    /// approval. Execution never rewinds; the revert is a new set of
-    /// operations with its own read-back evidence, linked to the original
-    /// through the proposal's `revertsProposalId`.
+    /// Stages the paired revert of an executed proposal as a normal proposal
+    /// — WITHOUT approving it. This is the agent-facing undo resource
+    /// (`create(.undo, proposalId)`): the revert joins the queue like any
+    /// write, and a human approves it. Execution never rewinds; the revert
+    /// is a new set of operations with its own read-back evidence, linked to
+    /// the original through the proposal's `revertsProposalId`.
     ///
     /// The current home must still match what execution produced — objects
     /// still exist where required, values still equal the recorded
     /// post-state, membership unchanged. A diverged home throws
-    /// `undoConflict` naming what moved, and applies nothing. Records with
+    /// `undoConflict` naming what moved, and stages nothing. Records with
     /// no meaningful inverse (scene execution), proposals that never
     /// executed, and already-undone proposals throw `notRevertable`; there
     /// is no undo of an undo.
     @discardableResult
-    public func undo(proposalId: String) async throws -> Proposal {
+    public func stageUndo(proposalId: String) async throws -> Proposal {
         guard let original = proposals.first(where: { $0.id == proposalId }) else {
             throw ProposalStoreError.proposalNotFound(proposalId)
         }
@@ -422,17 +463,24 @@ public actor ProposalStore {
         ))
         if let index = proposals.firstIndex(where: { $0.id == revert.id }) {
             proposals[index].revertsProposalId = proposalId
-        }
-        let executed = try await approve(id: revert.id, memberRestore: plan.memberRestore)
-        if executed.state == .executed {
-            // The revert applied: the original is now undone and its plan
-            // is spent — no undo of an undo. The revert's own plan (if any
-            // was captured) is dropped too; undoing a revert is not offered.
-            revertPlans[proposalId] = nil
-            revertPlans[revert.id] = nil
+            // The link must survive the relaunch: agent-staged reverts can
+            // sit in the queue far longer than the app's Undo tap ever did.
             persistSnapshot()
+            return proposals[index]
         }
-        return executed
+        return revert
+    }
+
+    /// Undoes an executed proposal: its paired revert stages as a normal
+    /// forward-only proposal and executes immediately — the Undo tap IS the
+    /// approval. The agent-facing path is `create(.undo, …)` → `stageUndo`,
+    /// which stops at staging; the human approves the revert from the queue,
+    /// and `approve` supplies the revert's member restore and re-runs its
+    /// conflict check either way.
+    @discardableResult
+    public func undo(proposalId: String) async throws -> Proposal {
+        let revert = try await stageUndo(proposalId: proposalId)
+        return try await approve(id: revert.id)
     }
 
     /// Approves and executes every staged proposal immediately — destructive
