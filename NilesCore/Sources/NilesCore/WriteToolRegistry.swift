@@ -70,7 +70,7 @@ public struct WriteToolRegistry: Sendable {
     /// clients, accessory ids for the agent) is described on each schema's
     /// own arguments, never in the shared text.
     static let createDescription =
-        "Create an object: a room, zone, scene, group, or automation (timer or event trigger). Payload depends on kind — groups take a member list, scenes take actions (characteristic writes — Niles never executes scenes), timers take a fire date and optional recurrence, event triggers take events. Automations are created DISABLED — arming one requires a separate set_trigger_state approval. Zone names are unique per home."
+        "Create an object: a room, zone, scene, group, or automation (timer or event trigger). Payload depends on kind — groups take a member list, scenes take actions (characteristic writes — Niles never executes scenes), timers take a fire date and optional recurrence, event triggers take events. Automations are created DISABLED — arming one requires a separate set_trigger_state approval. Zone names are unique per home. Execution, undo, and batching are resources too: kind \"scene-execution\" runs a scene now, kind \"undo\" stages the paired revert of an executed proposal (pass its proposalId — the revert itself waits for approval), and kind \"batch\" wraps 1–20 operations into one proposal; the friendlier wrappers are execute_scene and stage_batch."
     static let updateDescription =
         "Replace an object's complete contents — declarative: anything absent from the list is removed. Groups take members, zones take rooms, scenes take actions (characteristic writes), and event triggers take events (plus optional endEvents, recurrences, executeOnce, or a new sceneId). Timer triggers have no event list — set_trigger_state moves their schedule, and arming is always its own proposal. Editing never changes a trigger's armed state."
     static let renameDescription =
@@ -127,10 +127,11 @@ public struct WriteToolRegistry: Sendable {
                 [
                     "kind": .object([
                         "type": .string("string"),
-                        "description": .string("What to create: \"room\", \"zone\", \"scene\", \"group\", \"timer\" (timer automation), or \"event\" (event automation)."),
+                        "description": .string("What to create: \"room\", \"zone\", \"scene\", \"group\", \"timer\" (timer automation), \"event\" (event automation), \"scene-execution\" (run a scene now — pass sceneId), \"undo\" (stage the revert of an executed proposal — pass proposalId), or \"batch\" (1–20 operations, same shape as stage_batch)."),
                     ]),
-                    "homeId": stringProperty("The home to create the object in (from get_homes)."),
-                    "name": stringProperty("The new object's name."),
+                    "homeId": stringProperty("The home to create the object in (from get_homes). Action resources (scene-execution, undo, batch) take none."),
+                    "name": stringProperty("The new object's name. Action resources take none."),
+                    "proposalId": stringProperty("Undo only: the executed proposal to revert (from get_proposal)."),
                     "actions": sceneActionsProperty,
                     "serviceIds": .object([
                         "type": .string("array"),

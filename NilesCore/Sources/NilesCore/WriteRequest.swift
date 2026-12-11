@@ -43,6 +43,14 @@ public enum WriteRequest: Sendable, Equatable {
     case removeAccessory(accessoryId: String)
     /// A direct characteristic write, staged as a device-immediate proposal.
     case writeCharacteristic(accessoryId: String, service: String?, characteristic: String, value: HomeKitValue)
+    /// The paired revert of an executed proposal, staged by the store itself
+    /// (`create(.undo, proposalId)`). Planning cannot build it — the
+    /// RevertPlan lives in store state — so `ProposalStore.stage` intercepts
+    /// kind-undo calls before planning. This case exists so the unified
+    /// create verb resolves and parses; it is only ever planned when it
+    /// arrives as a batch member, where the planner refuses it outright
+    /// (an undo's conflict check must run against the live home alone).
+    case undoProposal(proposalId: String)
 
     public static func parse(tool: String, arguments: [String: ToolArgument]?) throws -> WriteRequest {
         let args = Args(arguments)
@@ -148,6 +156,8 @@ public enum WriteRequest: Sendable, Equatable {
                 characteristic: try args.string("characteristic"),
                 value: try args.value("value")
             )
+        case "undo_proposal":
+            return .undoProposal(proposalId: try args.string("proposalId"))
         default:
             throw ProposalStoreError.unknownTool(tool)
         }

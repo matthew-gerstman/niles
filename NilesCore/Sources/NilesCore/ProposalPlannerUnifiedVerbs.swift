@@ -83,24 +83,18 @@ extension ProposalPlanner {
             }
         case "create":
             let kind = try string("kind").lowercased()
-            switch kind {
-            case "room":
-                return ("create_room", raw)
-            case "zone":
-                return ("create_zone", raw)
-            case "scene":
-                return ("create_scene", raw)
-            case "group":
-                return ("create_service_group", raw)
-            case "timer":
-                return ("create_timer_trigger", raw)
-            case "event":
-                return ("create_event_trigger", raw)
-            default:
+            // The create-kind table is the single source of truth
+            // (ResourceRegistry): room/zone/scene/group/timer/event resolve
+            // to their per-type tools, and the action resources resolve
+            // scene-execution to execute_scene, undo to the store-routed
+            // undo_proposal, and batch to stage_batch.
+            guard let resolvedTool = ResourceRegistry.createTool(for: kind) else {
                 throw PlannerError.invalidInput(
-                    "Unknown create kind “\(kind)”. Valid kinds: room, zone, scene, group, timer, event."
+                    "Unknown create kind “\(kind)”. Valid kinds: "
+                        + ResourceRegistry.createKinds.map(\.accept).joined(separator: ", ") + "."
                 )
             }
+            return (resolvedTool, raw)
         case "update":
             let entityId = try string("entityId")
             var args = raw

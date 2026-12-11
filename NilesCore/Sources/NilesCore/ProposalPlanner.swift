@@ -137,6 +137,17 @@ public enum ProposalPlanner {
                 accessoryId: accessoryId, service: service, characteristic: characteristic,
                 value: value, graph: graph
             )
+        case .undoProposal(let proposalId):
+            // Unreachable through `ProposalStore.stage` — kind-undo calls
+            // intercept there, before planning. Reached only as a batch
+            // member (or a direct undo_proposal call), where undo is
+            // refused outright: its conflict check must run against the
+            // live home alone, not inside a batch snapshot.
+            throw PlannerError.invalidInput(
+                "Undo cannot ride in a batch — stage it on its own "
+                    + "(create(kind: \"undo\", proposalId: \"\(proposalId)\")) "
+                    + "so its conflict check runs against the live home alone."
+            )
         }
     }
 
