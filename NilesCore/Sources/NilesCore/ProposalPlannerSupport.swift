@@ -340,56 +340,16 @@ extension ProposalPlanner {
             // resolution runs): a selector spelling that resolves to
             // nothing, or to several services, refuses here with the
             // candidate list; no selector on an ambiguous accessory warns.
+            // The wording is the rule's own — one site per refusal, so
+            // staging and execution can never drift apart.
             let candidates = ServiceSelectorRule.candidates(from: accessory)
-            if let serviceIndex = action.serviceIndex {
-                let matches = candidates.filter { $0.serviceIndex == serviceIndex }
-                switch matches.count {
-                case 1 where matches[0].carries(action.characteristic):
-                    break
-                case 1:
-                    failures.append(
-                        "Action \(index + 1): Service at service_index \(serviceIndex) on “\(accessory.name)” does not support \(action.characteristic)."
-                    )
-                    continue
-                case 0:
-                    let error = PlannerError.unknownServiceOnAccessory(
-                        accessory: accessory.name, service: "service_index \(serviceIndex)"
-                    )
-                    failures.append("Action \(index + 1): \(error.message)")
-                    continue
-                default:
-                    failures.append(
-                        "Action \(index + 1): service_index \(serviceIndex) matches \(matches.count) services on “\(accessory.name)” — "
-                            + "the accessory's own labeling is ambiguous. Candidates: "
-                            + matches.map(\.label).joined(separator: ", ") + "."
-                    )
-                    continue
-                }
-            }
-            if let wanted = action.service {
-                let matching = candidates.filter { $0.matches(wanted) }
-                if matching.isEmpty {
-                    let error = PlannerError.unknownServiceOnAccessory(
-                        accessory: accessory.name, service: wanted
-                    )
-                    failures.append("Action \(index + 1): \(error.message)")
-                    continue
-                }
-                let carrying = matching.filter { $0.carries(action.characteristic) }
-                if carrying.count > 1 {
-                    failures.append(
-                        "Action \(index + 1): Service “\(wanted)” matches \(carrying.count) services on “\(accessory.name)” "
-                            + "carrying \(action.characteristic) — pass serviceIndex instead. Candidates: "
-                            + carrying.map(\.label).joined(separator: ", ") + "."
-                    )
-                    continue
-                }
-            } else if action.serviceIndex == nil {
-                // No selector at all: the first carrier is targeted (current
-                // behavior kept), but every candidate is named so the card
-                // can warn about the collapse risk.
-                let carrying = candidates.filter { $0.carries(action.characteristic) }
-                if carrying.count > 1 {
+            let selection = ServiceSelectorRule.select(
+                service: action.service, serviceIndex: action.serviceIndex,
+                characteristic: action.characteristic, in: candidates
+            )
+            switch selection {
+            case .resolved(_, let ambiguityCandidates):
+                if let carrying = ambiguityCandidates {
                     notes.append(ProposalCardLine(
                         .note,
                         "⚠ Action \(index + 1): \(action.characteristic) on “\(accessory.name)” matches \(carrying.count) services — "
@@ -397,6 +357,19 @@ extension ProposalPlanner {
                             + carrying.map(\.label).joined(separator: ", ") + "."
                     ))
                 }
+            case .ambiguous(let carrying):
+                failures.append(
+                    "Action \(index + 1): Service “\(action.service ?? "?")” matches \(carrying.count) services on “\(accessory.name)” "
+                        + "carrying \(action.characteristic) — pass serviceIndex instead. Candidates: "
+                        + carrying.map(\.label).joined(separator: ", ") + "."
+                )
+                continue
+            case .missing(let why):
+                failures.append("Action \(index + 1): \(why)")
+                continue
+            case .unsupported(let why):
+                failures.append("Action \(index + 1): \(why)")
+                continue
             }
             switch capability(characteristic: action.characteristic, service: action.service, in: accessory) {
             case .supported:
