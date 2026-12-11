@@ -290,15 +290,6 @@ public struct ReadToolRegistry: Sendable {
         HomeEvent.Kind.characteristicChange.rawValue,
         HomeEvent.Kind.reachability.rawValue,
         HomeEvent.Kind.sceneExecution.rawValue,
-=======
-            name: "get_device_map",
-            description:
-                "The whole home as ONE compact map (spec W5): every home → rooms (with zone membership) → accessories → services with semantic displayAs categories and channels (characteristic types and current values), plus each accessory's user-defined aliases (set with set_alias). "
-                + "The read to steer writes by: resolve what to aim at here, then stage with the write tools.",
-            inputSchema: emptyObjectSchema,
-            annotations: Tool.Annotations(readOnlyHint: true)
-        ),
->>>>>>> 3a6b0bd (feat(w5): LLM device map, staged aliases, and three-state write verification)
     ]
 
     private static let emptyObjectSchema: Value = .object([
