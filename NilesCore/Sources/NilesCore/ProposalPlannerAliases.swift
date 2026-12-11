@@ -28,12 +28,12 @@ extension ProposalPlanner {
         }
 
         var card: [ProposalCardLine] = [
-            .add("Alias “\(aliasName)” → \(accessory.name)\(serviceId.map { " (service \($0))" } ?? "")"),
+            ProposalCardLine(.add, "Alias “\(aliasName)” → \(accessory.name)\(serviceId.map { " (service \($0))" } ?? "")"),
         ]
         if let existing {
-            card.append(.note("Replaces the current alias “\(existing.alias)” on the same target — undo restores it."))
+            card.append(ProposalCardLine(.note, "Replaces the current alias “\(existing.alias)” on the same target — undo restores it."))
         } else {
-            card.append(.note("Aliases are Niles-side names for agents — they change nothing in the Home app."))
+            card.append(ProposalCardLine(.note, "Aliases are Niles-side names for agents — they change nothing in the Home app."))
         }
         return Plan(
             tool: "set_alias",
@@ -78,9 +78,9 @@ extension ProposalPlanner {
                 ),
             ],
             card: [
-                .remove("Alias “\(entry.alias)”"),
-                .add("Alias “\(aliasName)”"),
-                .note("The alias keeps its id — undo restores the prior text."),
+                ProposalCardLine(.remove, "Alias “\(entry.alias)”"),
+                ProposalCardLine(.add, "Alias “\(aliasName)”"),
+                ProposalCardLine(.note, "The alias keeps its id — undo restores the prior text."),
             ]
         )
     }
@@ -106,8 +106,8 @@ extension ProposalPlanner {
                 ),
             ],
             card: [
-                .remove("Alias “\(entry.alias)” → \(targetName)"),
-                .note("Agents will no longer resolve this name; undo re-sets it."),
+                ProposalCardLine(.remove, "Alias “\(entry.alias)” → \(targetName)"),
+                ProposalCardLine(.note, "Agents will no longer resolve this name; undo re-sets it."),
             ]
         )
     }
