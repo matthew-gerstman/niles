@@ -51,6 +51,17 @@ import Testing
         return scene
     }
 
+    /// A create returns the staged proposal, not the resource; the real
+    /// id exists after approval and is resolved by name, exactly how the
+    /// contract tests do it.
+    private func sceneNamed(_ core: CRUDCore, _ name: String) async throws -> HomeGraph.Scene {
+        let rows = try await core.list(.scene, filter: nil)
+        guard let row = rows.first(where: { $0.name == name }) else {
+            fatalError("expected a scene named \(name)")
+        }
+        return try await sceneRow(core, row.id)
+    }
+
     /// Stage through the store — the exact path the MCP tool takes
     /// (parse → plan → stage), so refusals and cards are the real ones.
     private func stage(
@@ -266,7 +277,7 @@ import Testing
 
         // Read back: every action row carries its selector — the gangs do
         // not collapse (the acceptance criterion).
-        let scene = try await sceneRow(core, created.id)
+        let scene = try await sceneNamed(core, "Hallway Night")
         #expect(scene.actions.count == 2)
         let byIndex = Dictionary(uniqueKeysWithValues: scene.actions.compactMap { action in
             action.serviceIndex.map { ($0, action) }
@@ -281,7 +292,7 @@ import Testing
         // remove-plus-add that would move the write between gangs.
         do {
             _ = try await core.update(
-                .scene, id: created.id,
+                .scene, id: scene.id,
                 .sceneActions([
                     SceneActionSpec(
                         accessoryId: "acc-gang", service: nil, serviceIndex: 1,
@@ -321,7 +332,7 @@ import Testing
                 ]
             )
             Issue.record("expected an ambiguity refusal")
-        } catch let error as ProposalStoreError {
+        } catch let error as ProposalPlanner.PlannerError {
             guard case .validationFailed(let messages) = error else {
                 Issue.record("expected validationFailed, got \(error)")
                 return
@@ -355,7 +366,7 @@ import Testing
         #expect(try await store.approve(id: created.id).state == .executed)
 
         // The write landed on gang 1 — the first carrier, unchanged behavior.
-        let scene = try await sceneRow(core, created.id)
+        let scene = try await sceneNamed(core, "Warned")
         #expect(scene.actions.first?.serviceId == "svc-gang-1")
         #expect(scene.actions.first?.serviceIndex == 1)
     }
@@ -381,7 +392,7 @@ import Testing
                 ]
             )
             Issue.record("expected an unknown-index refusal")
-        } catch let error as ProposalStoreError {
+        } catch let error as ProposalPlanner.PlannerError {
             guard case .validationFailed(let messages) = error else {
                 Issue.record("expected validationFailed, got \(error)")
                 return
