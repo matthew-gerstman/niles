@@ -15,10 +15,17 @@ import Testing
     }
 
     private func event(
-        _ at: Date, _ kind: HomeEvent.Kind = .characteristicChange,
+        _ at: Date, kind: HomeEvent.Kind = .characteristicChange,
         accessoryId: String? = "acc-1", value: String? = "1", detail: String? = nil
     ) -> HomeEvent {
         HomeEvent(at: at, kind: kind, accessoryId: accessoryId, valueDescription: value, detail: detail)
+    }
+
+    /// A mutable clock box: `@Sendable` closures may not capture a `var`,
+    /// so time-traveling tests advance this instead.
+    private final class MutableClock: @unchecked Sendable {
+        var current: Date
+        init(_ current: Date) { self.current = current }
     }
 
     private var t0: Date { Date(timeIntervalSince1970: 1_800_000_000) }
@@ -75,14 +82,14 @@ import Testing
     // MARK: - Gap markers
 
     @Test func captureBoundaryProducesAnExplicitGapMarker() async {
-        var now = t0
-        let store = HomeEventStore(directory: tempDirectory) { now }
+        let clock = MutableClock(t0)
+        let store = HomeEventStore(directory: tempDirectory) { clock.current }
         await store.beginCapture()
         await store.record(event(t0, value: "before"))
 
-        now = t0.addingTimeInterval(60)
+        clock.current = t0.addingTimeInterval(60)
         await store.endCapture()
-        now = t0.addingTimeInterval(120)
+        clock.current = t0.addingTimeInterval(120)
         await store.beginCapture()
         await store.record(event(t0.addingTimeInterval(121), value: "after"))
 
@@ -102,8 +109,8 @@ import Testing
     }
 
     @Test func zeroDurationGapsAreNotRecorded() async {
-        var now = t0
-        let store = HomeEventStore(directory: tempDirectory) { now }
+        let clock = MutableClock(t0)
+        let store = HomeEventStore(directory: tempDirectory) { clock.current }
         await store.endCapture()
         await store.beginCapture()
         await store.record(event(t0, value: "1"))
