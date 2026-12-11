@@ -54,7 +54,7 @@ final class HomeManagerEventObserver: NSObject, HMHomeManagerDelegate, HMAccesso
             accessoryName: accessory.name,
             serviceName: service.name,
             characteristic: characteristic.characteristicType,
-            valueDescription: characteristic.value.map(String(describing:))
+            valueDescription: characteristic.value.map { String(describing: $0) }
         )
         Task { await store.record(event) }
     }

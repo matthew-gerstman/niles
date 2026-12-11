@@ -96,7 +96,7 @@ public struct HomeEvent: Codable, Sendable, Equatable, Hashable, Identifiable {
         public var name: String? {
             switch self {
             case .event(let event): event.accessoryName ?? event.detail
-            case .gap(let gap): gap.reason
+            case .gap(let gap): HomeEventGap.reason
             }
         }
     }

@@ -97,6 +97,11 @@ public enum ResourcePatch: Sendable, Equatable {
     /// (the create/arm firewall).
     case triggerState(enabled: Bool, fireDate: Date?, recurrence: [String: Int]?)
     case accessoryRoom(roomId: String)
+    // Webhook configuration — a staged write. The token value rides the
+    // patch only as far as the credential store; it never reaches a plan,
+    // a proposal, or a payload.
+    case newWebhook(url: String, eventTypes: [String], accessoryId: String?, token: String?)
+    case webhookUpdate(url: String, eventTypes: [String], accessoryId: String?, token: String?)
 }
 
 /// A read result: one row of the home graph for the requested kind.
@@ -200,7 +205,7 @@ public struct CRUDCore: HomeCRUD {
             guard let eventStore = store.eventStore else {
                 throw CRUDError.notImplemented(kind: kind, message: "no event store is wired into this instance")
             }
-            return eventStore.query(limit: nil).map(ResourceRow.event)
+            return await eventStore.query(limit: nil).map(ResourceRow.event)
         }
         let graph = try await store.homeKit.snapshot()
         return Self.rows(kind, filter: filter, in: graph)
@@ -212,7 +217,7 @@ public struct CRUDCore: HomeCRUD {
             guard let eventStore = store.eventStore else {
                 throw CRUDError.notImplemented(kind: kind, message: "no event store is wired into this instance")
             }
-            guard let entry = eventStore.query(limit: nil).first(where: { $0.id == id }) else {
+            guard let entry = await eventStore.query(limit: nil).first(where: { $0.id == id }) else {
                 throw CRUDError.notFound(kind: kind, id: id)
             }
             return .event(entry)
