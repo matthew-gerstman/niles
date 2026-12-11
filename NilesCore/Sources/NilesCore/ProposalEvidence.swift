@@ -452,9 +452,15 @@ public enum ProposalEvidenceCollector {
             // the alias table as the graph now carries it.
             let accessory = graph.homes.flatMap(\.rooms).flatMap(\.accessories).first { $0.id == accessoryId }
             let entry = graph.aliases.first { $0.accessoryId == accessoryId && $0.serviceId == serviceId }
-            let target = accessory.map { name in
-                serviceId.map { "\(name) (service \($0))" } ?? name
-            } ?? accessoryId
+            let target: String
+            switch (accessory?.name, serviceId) {
+            case (let name?, let service?):
+                target = "\(name) (service \(service))"
+            case (let name?, nil):
+                target = name
+            case (nil, _):
+                target = accessoryId
+            }
             return ProposalEvidence(
                 claim: "“\(alias)” aliases \(target)",
                 observed: entry.map { "“\($0.alias)” aliases \(target)" }
