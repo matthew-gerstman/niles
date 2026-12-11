@@ -81,22 +81,226 @@ public struct SceneActionKey: Codable, Hashable, Sendable {
     }
 }
 
+/// A comparison operator a characteristic trigger event can express — the
+/// HomeClaw hardening vocabulary (spec art_nM0AhJg8, W1). The raw value is
+/// the canonical symbol the read side serializes and the agent surface
+/// documents; word spellings are accepted on the way in (`TriggerOperator
+/// init(spelling:)`) so an agent's "lt" means the same condition as "<".
+///
+/// An omitted operator means `==` — every pre-W1 event round-trips
+/// unchanged — and an unknown spelling is an error, never a fallback.
+public enum TriggerOperator: String, Codable, Sendable, Equatable, CaseIterable {
+    case equal = "=="
+    case notEqual = "!="
+    case lessThan = "<"
+    case lessThanOrEqual = "<="
+    case greaterThan = ">"
+    case greaterThanOrEqual = ">="
+
+    /// The operator from an agent-supplied spelling. Symbols are canonical;
+    /// the common word forms are accepted so an agent need not guess the
+    /// symbol. Anything else — including near-misses like "ltt" — is nil,
+    /// which callers refuse (unknown operators error, never fall back).
+    public init?(spelling: String) {
+        switch spelling.lowercased() {
+        case "==", "eq", "equals": self = .equal
+        case "!=", "ne", "notEquals": self = .notEqual
+        case "<", "lt", "lessThan": self = .lessThan
+        case "<=", "le", "lessThanOrEqual": self = .lessThanOrEqual
+        case ">", "gt", "greaterThan": self = .greaterThan
+        case ">=", "ge", "greaterThanOrEqual": self = .greaterThanOrEqual
+        default: return nil
+        }
+    }
+
+    /// Whether the operator orders values (<, <=, >, >=). Ordered operators
+    /// are refused for non-numeric characteristics — a predicate that can
+    /// never match is a staging error, not a silent no-op.
+    public var isOrdered: Bool {
+        switch self {
+        case .lessThan, .lessThanOrEqual, .greaterThan, .greaterThanOrEqual: true
+        case .equal, .notEqual: false
+        }
+    }
+
+    /// The words a review card uses: "is below 30", "reaches 30".
+    var words: String {
+        switch self {
+        case .equal: "reaches"
+        case .notEqual: "is not"
+        case .lessThan: "is below"
+        case .lessThanOrEqual: "is at most"
+        case .greaterThan: "is above"
+        case .greaterThanOrEqual: "is at least"
+        }
+    }
+
+    /// The HomeKit comparison predicate operator the case maps to — the
+    /// factory `HMEventTrigger.predicateForEvaluatingTrigger(
+    /// _:relatedBy:toValue:)` takes.
+    var comparisonOperator: NSComparisonPredicate.Operator {
+        switch self {
+        case .equal: .equalTo
+        case .notEqual: .notEqualTo
+        case .lessThan: .lessThan
+        case .lessThanOrEqual: .lessThanOrEqualTo
+        case .greaterThan: .greaterThan
+        case .greaterThanOrEqual: .greaterThanOrEqualTo
+        }
+    }
+
+    /// Why this operator cannot apply to the operand, or nil when the
+    /// condition is well-formed. `format` is the characteristic metadata
+    /// format ("bool", "int", "float", "string", ...); nil stays permissive,
+    /// like other capability data. The HomeClaw hardening rules, verbatim:
+    /// any-change events take no operator; ordered comparisons refuse
+    /// non-numeric operands — never a predicate that can never match.
+    static func violation(op: TriggerOperator?, value: HomeKitValue?, format: String?) -> String? {
+        switch (op, value) {
+        case (nil, _):
+            return nil
+        case (.some, nil):
+            return "watches for any change — an operator needs a value to compare against"
+        case (.some(let theOp), .some):
+            guard theOp.isOrdered else { return nil }
+            switch format {
+            case "string":
+                return "holds strings — \(theOp.rawValue) needs a numeric characteristic"
+            case "bool":
+                return "is a boolean — \(theOp.rawValue) needs a numeric characteristic"
+            default:
+                return nil
+            }
+        }
+    }
+}
+
+/// The significant time a trigger event can be anchored to — HomeKit's
+/// `HMSignificantEvent` sunrise/sunset pair. Other cases (midnight and
+/// friends) stay unwritten: Niles stages only what its cards can describe.
+public enum SignificantTimeEventKind: String, Codable, Sendable, Equatable, Hashable, CaseIterable {
+    case sunrise
+    case sunset
+}
+
 /// One event an agent proposes for an event trigger (the spec's `HMEvent`
-/// model). A trigger is one kind of event per member, never both.
-public enum TriggerEventSpec: Codable, Sendable, Equatable, Hashable {
-    /// A characteristic reaching a target value. `value` nil means the event
-    /// fires on any change of the characteristic.
-    case characteristic(accessoryId: String, characteristic: String, value: HomeKitValue?)
+/// model). A trigger is one kind of event per member: presence never mixes
+/// with the others; significant-time and duration events mix with
+/// characteristic events ("at sunset, when brightness is below 30").
+/// Codable is provided by the extension below (tolerant of the pre-W1
+/// coded form, which lacked `op`).
+public enum TriggerEventSpec: Sendable, Equatable, Hashable {
+    /// A characteristic reaching a condition. `value` nil means the event
+    /// fires on any change of the characteristic — which has no operand, so
+    /// `op` must be nil too. `op` nil means exact-match (`==`) on `value`,
+    /// the pre-W1 behavior every existing proposal round-trips unchanged.
+    case characteristic(accessoryId: String, characteristic: String, value: HomeKitValue?, op: TriggerOperator? = nil)
     /// Presence evaluated by HomeKit itself (`HMPresenceEvent`): someone is
     /// at home, or everyone is away. Never asks the app for location access.
     case presence(atHome: Bool)
+    /// Fires at a significant time (sunrise/sunset), optionally offset in
+    /// minutes (negative = before). Maps to `HMSignificantTimeEvent` — the
+    /// HomeKit mechanism for "30 minutes after sunset". Main events only.
+    case significantTime(significantEvent: SignificantTimeEventKind, offsetMinutes: Int? = nil)
+    /// An auto-revert: fires N seconds after the trigger runs, ending the
+    /// effect. Maps to `HMDurationEvent` — the HomeKit mechanism behind
+    /// HomeClaw's auto-revert duration. End events only.
+    case duration(seconds: Int = 0)
 
     /// Whether this event fires when users arrive (vs. leave).
     public var presenceAtHome: Bool? {
         switch self {
         case .characteristic: nil
         case .presence(let atHome): atHome
+        case .significantTime: nil
+        case .duration: nil
         }
+    }
+
+    /// True for presence events — the kind that never mixes with the others.
+    var isPresence: Bool {
+        presenceAtHome != nil
+    }
+}
+
+// Custom Codable: staged proposals persist their operations, so the
+// characteristic case's coding must accept the pre-W1 three-value form
+// (no `op`) — a proposal staged before this change must still decode and
+// revalidate at launch. The shapes follow Swift's synthesized enum
+// conventions (SE-0295, the same ones `HomeGraph.Trigger.Detail`
+// documents from observed captures): each case nests under its case name,
+// labeled payloads keyed by their labels, unlabeled ones by `_0, _1, …`.
+extension TriggerEventSpec: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case characteristic, presence, significantTime, duration
+    }
+    private enum CharacteristicKeys: String, CodingKey {
+        case accessoryId, characteristic, value, op
+    }
+    private enum PresenceKeys: String, CodingKey { case atHome }
+    private enum SignificantTimeKeys: String, CodingKey {
+        case significantEvent, offsetMinutes
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .characteristic(let accessoryId, let characteristic, let value, let op):
+            var nested = container.nestedContainer(keyedBy: CharacteristicKeys.self, forKey: .characteristic)
+            try nested.encode(accessoryId, forKey: .accessoryId)
+            try nested.encode(characteristic, forKey: .characteristic)
+            try nested.encode(value, forKey: .value)
+            try nested.encodeIfPresent(op, forKey: .op)
+        case .presence(let atHome):
+            // Single labeled payload: the synthesized form encodes the
+            // value directly under the case name (the `{"unknown": "kind"}`
+            // convention `HomeGraph.Trigger.Detail` documents).
+            try container.encode(atHome, forKey: .presence)
+        case .significantTime(let significantEvent, let offsetMinutes):
+            var nested = container.nestedContainer(keyedBy: SignificantTimeKeys.self, forKey: .significantTime)
+            try nested.encode(significantEvent, forKey: .significantEvent)
+            try nested.encodeIfPresent(offsetMinutes, forKey: .offsetMinutes)
+        case .duration(let seconds):
+            try container.encode(seconds, forKey: .duration)
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if let nested = try? container.nestedContainer(keyedBy: CharacteristicKeys.self, forKey: .characteristic) {
+            self = .characteristic(
+                accessoryId: try nested.decode(String.self, forKey: .accessoryId),
+                characteristic: try nested.decode(String.self, forKey: .characteristic),
+                value: try nested.decodeIfPresent(HomeKitValue.self, forKey: .value),
+                op: try nested.decodeIfPresent(TriggerOperator.self, forKey: .op)
+            )
+            return
+        }
+        // Single labeled payloads: the direct form first (pre-W1 data),
+        // the nested labeled form second (defensive).
+        if let atHome = try? container.decode(Bool.self, forKey: .presence) {
+            self = .presence(atHome: atHome)
+            return
+        }
+        if let nested = try? container.nestedContainer(keyedBy: PresenceKeys.self, forKey: .presence) {
+            self = .presence(atHome: try nested.decode(Bool.self, forKey: .atHome))
+            return
+        }
+        if let nested = try? container.nestedContainer(keyedBy: SignificantTimeKeys.self, forKey: .significantTime) {
+            self = .significantTime(
+                significantEvent: try nested.decode(SignificantTimeEventKind.self, forKey: .significantEvent),
+                offsetMinutes: try nested.decodeIfPresent(Int.self, forKey: .offsetMinutes)
+            )
+            return
+        }
+        if let seconds = try? container.decode(Int.self, forKey: .duration) {
+            self = .duration(seconds: seconds)
+            return
+        }
+        throw DecodingError.dataCorruptedError(
+            forKey: .characteristic, in: container,
+            debugDescription: "Unrecognized trigger event encoding."
+        )
     }
 }
 
@@ -260,6 +464,23 @@ struct CanonicalTriggerEvent: Equatable, Hashable, Sendable {
     var accessoryId: String?
     var characteristicType: String?
     var valueDescription: String?
+    /// The comparison operator, exactly as staged (`nil` = exact match) —
+    /// part of the event's identity, so an edit that changes an event's
+    /// operator is a change the card shows.
+    var `op`: TriggerOperator?
+
+    init(
+        isPresence: Bool, atHome: Bool?, accessoryId: String?,
+        characteristicType: String?, valueDescription: String?,
+        op: TriggerOperator? = nil
+    ) {
+        self.isPresence = isPresence
+        self.atHome = atHome
+        self.accessoryId = accessoryId
+        self.characteristicType = characteristicType
+        self.valueDescription = valueDescription
+        self.op = op
+    }
 }
 
 extension TriggerEventSpec {
@@ -267,7 +488,7 @@ extension TriggerEventSpec {
     /// resolved to the graph's canonical type via the shared name-or-UUID rule.
     func canonicalKey(in home: HomeGraph.Home) -> CanonicalTriggerEvent {
         switch self {
-        case .characteristic(let accessoryId, let characteristic, let value):
+        case .characteristic(let accessoryId, let characteristic, let value, let op):
             let canonicalType = home.rooms.flatMap(\.accessories)
                 .first { $0.id == accessoryId }?
                 .characteristic(characteristic, service: nil)?.type
@@ -276,14 +497,43 @@ extension TriggerEventSpec {
                 atHome: nil,
                 accessoryId: accessoryId,
                 characteristicType: canonicalType ?? characteristic,
-                valueDescription: value?.rendered
+                valueDescription: value?.rendered,
+                // Equality is omission — the one identity for `==`, matching
+                // the read side's canonicalization.
+                op: op == .equal ? nil : op
             )
         case .presence(let atHome):
             return CanonicalTriggerEvent(
                 isPresence: true, atHome: atHome,
                 accessoryId: nil, characteristicType: nil, valueDescription: nil
             )
+        case .significantTime(let significantEvent, let offsetMinutes):
+            return CanonicalTriggerEvent(
+                isPresence: false, atHome: nil,
+                accessoryId: nil, characteristicType: Self.significantTimeKind,
+                valueDescription: Self.significantTimeValue(significantEvent, offsetMinutes)
+            )
+        case .duration(let seconds):
+            return CanonicalTriggerEvent(
+                isPresence: false, atHome: nil,
+                accessoryId: nil, characteristicType: Self.durationKind,
+                valueDescription: String(describing: seconds)
+            )
         }
+    }
+
+    /// The canonical characteristicType marker for a significant-time event.
+    static let significantTimeKind = "significantTime"
+    /// The canonical characteristicType marker for a duration event.
+    static let durationKind = "duration"
+
+    private static func significantTimeValue(
+        _ event: SignificantTimeEventKind, _ offsetMinutes: Int?
+    ) -> String {
+        // The same rendering the graph's EventRef canonicalKey produces:
+        // "sunset 30m" / "sunset -30m" / "sunset".
+        guard let offsetMinutes else { return event.rawValue }
+        return "\(event.rawValue) \(offsetMinutes)m"
     }
 }
 
@@ -300,6 +550,23 @@ extension HomeGraph.EventRef {
                 accessoryId: nil, characteristicType: nil, valueDescription: nil
             )
         }
+        if type == TriggerEventSpec.significantTimeKind {
+            return CanonicalTriggerEvent(
+                isPresence: false, atHome: nil,
+                accessoryId: nil,
+                characteristicType: TriggerEventSpec.significantTimeKind,
+                valueDescription: [valueDescription, offsetMinutes.map { "\($0)m" }]
+                    .compactMap { $0 }.joined(separator: " ")
+            )
+        }
+        if type == TriggerEventSpec.durationKind {
+            return CanonicalTriggerEvent(
+                isPresence: false, atHome: nil,
+                accessoryId: nil,
+                characteristicType: TriggerEventSpec.durationKind,
+                valueDescription: valueDescription
+            )
+        }
         let accessory = accessoryId.flatMap { id in
             home.rooms.flatMap(\.accessories).first { $0.id == id }
         }
@@ -310,7 +577,8 @@ extension HomeGraph.EventRef {
             isPresence: false, atHome: nil,
             accessoryId: accessoryId,
             characteristicType: canonicalType ?? characteristicType,
-            valueDescription: valueDescription
+            valueDescription: valueDescription,
+            op: op.flatMap(TriggerOperator.init(rawValue:)) == .equal ? nil : op.flatMap(TriggerOperator.init(rawValue:))
         )
     }
 }

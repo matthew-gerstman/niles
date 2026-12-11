@@ -173,18 +173,31 @@ public enum ProposalPlanner {
 
 extension TriggerEventSpec {
     /// Human line for a review card: "Lamp B Brightness reaches 0",
-    /// "someone arrives home".
+    /// "Lamp B Brightness is below 30", "someone arrives home",
+    /// "30 minutes after sunset", "runs 300s after the trigger".
     func description(in home: HomeGraph.Home) -> String {
         switch self {
-        case .characteristic(let accessoryId, let characteristic, let value):
+        case .characteristic(let accessoryId, let characteristic, let value, let op):
             let accessory = home.rooms.flatMap { $0.accessories }
                 .first { $0.id == accessoryId }?.name ?? accessoryId
-            if let value {
+            guard let value else { return "\(accessory) \(characteristic) changes" }
+            guard let op, op != .equal else {
                 return "\(accessory) \(characteristic) reaches \(value.rendered)"
             }
-            return "\(accessory) \(characteristic) changes"
+            return "\(accessory) \(characteristic) \(op.words) \(value.rendered)"
         case .presence(let atHome):
             return atHome ? "someone arrives home" : "everyone is away"
+        case .significantTime(let significantEvent, let offsetMinutes):
+            guard let offsetMinutes, offsetMinutes != 0 else {
+                return "at \(significantEvent.rawValue)"
+            }
+            let magnitude = abs(offsetMinutes)
+            let unit = magnitude == 1 ? "minute" : "minutes"
+            return offsetMinutes < 0
+                ? "\(magnitude) \(unit) before \(significantEvent.rawValue)"
+                : "\(magnitude) \(unit) after \(significantEvent.rawValue)"
+        case .duration(let seconds):
+            return "runs \(seconds)s after the trigger"
         }
     }
 }

@@ -119,7 +119,26 @@ extension ProposalPlanner {
             default: return "a presence change"
             }
         }
+        if ref.type == TriggerEventSpec.significantTimeKind {
+            let event = ref.valueDescription ?? "a significant time"
+            guard let offset = ref.offsetMinutes, offset != 0 else {
+                return "at \(event)"
+            }
+            let magnitude = abs(offset)
+            let unit = magnitude == 1 ? "minute" : "minutes"
+            return offset < 0
+                ? "\(magnitude) \(unit) before \(event)"
+                : "\(magnitude) \(unit) after \(event)"
+        }
+        if ref.type == TriggerEventSpec.durationKind {
+            return "runs \(ref.valueDescription ?? "?")s after the trigger"
+        }
         let characteristicName = ref.characteristicType ?? "a characteristic"
+        if let opRaw = ref.op, let op = TriggerOperator(rawValue: opRaw), op != .equal,
+            let value = ref.valueDescription
+        {
+            return "\(accessoryName) \(characteristicName) \(op.words) \(value)"
+        }
         if let value = ref.valueDescription {
             return "\(accessoryName) \(characteristicName) reaches \(value)"
         }
@@ -146,32 +165,69 @@ extension ProposalPlanner {
         }
     }
 
+    /// W1 role rules: significant-time events (sunrise/sunset) activate the
+    /// trigger — they are main events only; duration events auto-revert the
+    /// effect — end events only. Misplaced kinds are staging errors, not
+    /// silently re-homed.
+    static func validateEventRoles(main: [TriggerEventSpec], end: [TriggerEventSpec]) throws {
+        for event in main {
+            if case .duration = event {
+                throw PlannerError.invalidInput(
+                    "Duration events auto-revert an effect — they belong in endEvents, not events."
+                )
+            }
+        }
+        for event in end {
+            if case .significantTime = event {
+                throw PlannerError.invalidInput(
+                    "Significant-time events (sunrise/sunset) activate the trigger — they belong in events, not endEvents."
+                )
+            }
+        }
+    }
+
     /// Eager per-event validation (spec): every proposed characteristic event
     /// must reference an accessory that exists in the home today and — when
-    /// capability data is available — a characteristic it actually supports.
-    /// All failures are collected, so the agent fixes everything in one
-    /// retry; missing capability data degrades to a permissive card note.
+    /// capability data is available — a characteristic it actually supports;
+    /// its operator (when given) must fit the value and the characteristic's
+    /// format. All failures are collected, so the agent fixes everything in
+    /// one retry; missing capability data degrades to a permissive card note.
     static func validate(events: [TriggerEventSpec], home: HomeGraph.Home) throws -> [ProposalCardLine] {
         var failures: [String] = []
         var notes: [ProposalCardLine] = []
         for (index, event) in events.enumerated() {
-            guard case .characteristic(let accessoryId, let characteristic, _) = event else { continue }
-            guard let accessory = accessory(id: accessoryId, in: home) else {
-                let error = PlannerError.unknownAccessory(id: accessoryId, home: home.name)
-                failures.append("Event \(index + 1): \(error.message)")
+            switch event {
+            case .characteristic(let accessoryId, let characteristic, let value, let op):
+                guard let accessory = accessory(id: accessoryId, in: home) else {
+                    let error = PlannerError.unknownAccessory(id: accessoryId, home: home.name)
+                    failures.append("Event \(index + 1): \(error.message)")
+                    continue
+                }
+                switch capability(characteristic: characteristic, service: nil, in: accessory) {
+                case .supported:
+                    // The operator check needs the characteristic's metadata
+                    // format (ordered comparisons refuse non-numeric
+                    // operands); run it only when the read is there.
+                    if let ref = accessory.characteristic(characteristic, service: nil) {
+                        if let why = TriggerOperator.violation(
+                            op: op, value: value, format: ref.metadata?.format
+                        ) {
+                            failures.append(
+                                "Event \(index + 1): Characteristic \(characteristic) on “\(accessory.name)” \(why)."
+                            )
+                        }
+                    }
+                case .unverifiable:
+                    notes.append(ProposalCardLine(
+                        .note,
+                        "⚠ Could not verify \(characteristic) support — “\(accessory.name)”'s "
+                            + "capability data is unavailable; approval may still fail at execution."
+                    ))
+                case .unsupported(let error):
+                    failures.append("Event \(index + 1): \(error.message)")
+                }
+            case .presence, .significantTime, .duration:
                 continue
-            }
-            switch capability(characteristic: characteristic, service: nil, in: accessory) {
-            case .supported:
-                break
-            case .unverifiable:
-                notes.append(ProposalCardLine(
-                    .note,
-                    "⚠ Could not verify \(characteristic) support — “\(accessory.name)”'s "
-                        + "capability data is unavailable; approval may still fail at execution."
-                ))
-            case .unsupported(let error):
-                failures.append("Event \(index + 1): \(error.message)")
             }
         }
         if !failures.isEmpty {

@@ -378,46 +378,98 @@ extension HomeManagerHomeKitService: HomeKitWriting {
         }
     }
 
-    /// Builds the trigger's events and, for presence triggers, the predicate
-    /// HomeKit requires to evaluate them. Presence events evaluate every home
-    /// user (`presenceUserType: .homeUsers`) — "someone is at home" vs.
-    /// "everyone is away" is the event type alone, never a location request.
+    /// Builds the trigger's events and the predicate HomeKit evaluates them
+    /// under (W1, spec art_nM0AhJg8). Exact-match characteristic events
+    /// carry their target value on the event itself and build no predicate —
+    /// the pre-W1 behavior. An event with an explicit non-equal operator
+    /// fires on any change of its characteristic and contributes a
+    /// comparison clause (`predicateForEvaluatingTrigger(_:relatedBy:
+    /// toValue:)`); multiple clauses AND via `NSCompoundPredicate`. Presence
+    /// events evaluate every home user (`presenceUserType: .homeUsers`) —
+    /// "someone is at home" vs. "everyone is away" is the event type alone,
+    /// never a location request — and never mix with the others (the
+    /// resolver refuses the mix).
     private static func events(_ resolved: [ResolvedEvent], in home: HMHome) throws -> ([HMEvent], NSPredicate?) {
         var events: [HMEvent] = []
-        var predicate: NSPredicate?
+        var clauses: [NSPredicate] = []
+        var presencePredicate: NSPredicate?
         for event in resolved {
             switch event {
-            case .characteristic(let id, _, let value):
+            case .characteristic(let id, _, let value, let op):
                 let characteristic = try Self.characteristic(id, in: home)
-                switch value {
-                case .number(let numeric):
-                    events.append(
-                        HMCharacteristicEvent<NSNumber>(
-                            characteristic: characteristic, triggerValue: try Self.numberValue(numeric)
+                if let op, op != .equal {
+                    // Threshold condition: the event part is "any change of
+                    // this characteristic"; the comparison clause decides
+                    // when the trigger actually fires. Strings may carry
+                    // !=; ordered operators are numeric-only (enforced at
+                    // resolution, re-checked here by value kind).
+                    events.append(HMCharacteristicEvent<NSNull>(characteristic: characteristic, triggerValue: nil))
+                    let operand: Any
+                    switch value {
+                    case .number(let numeric): operand = try Self.numberValue(numeric)
+                    case .string(let string): operand = string as NSString
+                    case .anyChange:
+                        throw HomeKitWriteError.invalidOperation(
+                            "Operator \(op.rawValue) needs a value to compare against."
                         )
-                    )
-                case .string(let string):
-                    events.append(
-                        HMCharacteristicEvent<NSString>(
-                            characteristic: characteristic, triggerValue: string as NSString
+                    }
+                    clauses.append(HMEventTrigger.predicateForEvaluatingTrigger(
+                        characteristic, relatedBy: op.comparisonOperator, toValue: operand
+                    ))
+                } else {
+                    // Exact match (operator omitted or ==): the trigger
+                    // value rides the event, no predicate.
+                    switch value {
+                    case .number(let numeric):
+                        events.append(
+                            HMCharacteristicEvent<NSNumber>(
+                                characteristic: characteristic, triggerValue: try Self.numberValue(numeric)
+                            )
                         )
-                    )
-                case .anyChange:
-                    // Nil trigger value: fires on any change of the
-                    // characteristic — the NSNull specialization the read
-                    // side enumerates.
-                    events.append(
-                        HMCharacteristicEvent<NSNull>(characteristic: characteristic, triggerValue: nil)
-                    )
+                    case .string(let string):
+                        events.append(
+                            HMCharacteristicEvent<NSString>(
+                                characteristic: characteristic, triggerValue: string as NSString
+                            )
+                        )
+                    case .anyChange:
+                        // Nil trigger value: fires on any change of the
+                        // characteristic — the NSNull specialization the
+                        // read side enumerates.
+                        events.append(
+                            HMCharacteristicEvent<NSNull>(characteristic: characteristic, triggerValue: nil)
+                        )
+                    }
                 }
+            case .significantTime(let significantEvent, let offsetMinutes):
+                var offset = DateComponents()
+                offset.minute = offsetMinutes
+                events.append(HMSignificantTimeEvent(
+                    significantEvent: significantEvent == .sunrise ? .sunrise : .sunset,
+                    offset: offsetMinutes == nil ? nil : offset
+                ))
+            case .duration(let seconds):
+                events.append(HMDurationEvent(duration: TimeInterval(seconds)))
             case .presence(let atHome):
                 let presence = HMPresenceEvent(
                     presenceEventType: atHome ? .atHome : .notAtHome,
                     presenceUserType: .homeUsers
                 )
-                predicate = HMEventTrigger.predicateForEvaluatingTrigger(withPresence: presence)
+                presencePredicate = HMEventTrigger.predicateForEvaluatingTrigger(withPresence: presence)
                 events.append(presence)
             }
+        }
+        // Presence keeps its dedicated predicate form; comparison clauses
+        // AND together. The two never mix in one trigger.
+        let predicate: NSPredicate?
+        if let presencePredicate {
+            predicate = presencePredicate
+        } else if clauses.count == 1 {
+            predicate = clauses[0]
+        } else if clauses.isEmpty {
+            predicate = nil
+        } else {
+            predicate = NSCompoundPredicate(andPredicateWithSubpredicates: clauses)
         }
         return (events, predicate)
     }
