@@ -201,7 +201,7 @@ import Testing
     /// by both the planner (graph metadata) and the resolver (device view).
     @Test func orderedOperatorOnBooleanCharacteristicIsRefusedAtStaging() async {
         let (_, store, crud) = makeStore()
-        await #expect(throws: PlannerError.self) {
+        await #expect(throws: ProposalPlanner.PlannerError.self) {
             try await crud.create(.trigger, .newEventTrigger(
                 homeId: "home-1", name: "Impossible",
                 events: [.characteristic(
@@ -227,7 +227,7 @@ import Testing
             )
         )
         await fake.setGraph(graph)
-        await #expect(throws: PlannerError.self) {
+        await #expect(throws: ProposalPlanner.PlannerError.self) {
             try await crud.create(.trigger, .newEventTrigger(
                 homeId: "home-1", name: "Impossible",
                 events: [.characteristic(
@@ -243,7 +243,7 @@ import Testing
     /// there is nothing to compare against.
     @Test func operatorWithoutValueIsRefused() async {
         let (_, store, crud) = makeStore()
-        await #expect(throws: PlannerError.self) {
+        await #expect(throws: ProposalPlanner.PlannerError.self) {
             try await crud.create(.trigger, .newEventTrigger(
                 homeId: "home-1", name: "Impossible",
                 events: [.characteristic(
@@ -422,14 +422,14 @@ import Testing
     /// `endEvents` are staging errors, named, staging nothing.
     @Test func misplacedEventKindsAreRefused() async {
         let (_, store, crud) = makeStore()
-        await #expect(throws: PlannerError.self) {
+        await #expect(throws: ProposalPlanner.PlannerError.self) {
             try await crud.create(.trigger, .newEventTrigger(
                 homeId: "home-1", name: "Backwards",
                 events: [.duration(seconds: 300)],
                 endEvents: [], executeOnce: false, sceneId: nil
             ))
         }
-        await #expect(throws: PlannerError.self) {
+        await #expect(throws: ProposalPlanner.PlannerError.self) {
             try await crud.create(.trigger, .newEventTrigger(
                 homeId: "home-1", name: "Backwards",
                 events: [thresholdEvent],
