@@ -11,7 +11,7 @@ public enum NilesServerFactory {
     /// tool surface: its `homeKit` service is the read surface, and its
     /// stage/decide pipeline is the write surface.
     public static func makeFactory(store: ProposalStore) -> MCPGateway.ServerFactory {
-        let reads = ReadToolRegistry(service: store.homeKit)
+        let reads = ReadToolRegistry(service: store.homeKit, eventStore: store.eventStore)
         let writes = WriteToolRegistry(store: store)
         let knownNames = reads.toolNames.union(writes.toolNames)
         return { _ in

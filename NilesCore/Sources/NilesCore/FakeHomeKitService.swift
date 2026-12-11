@@ -13,12 +13,21 @@ import Foundation
 public actor FakeHomeKitService: HomeKitWriting {
     public private(set) var graph: HomeGraph
 
+    /// The executor's webhook configurations — device-local state the fake
+    /// mirrors, so staging tests read back through the same protocol the
+    /// device executor uses.
+    private var webhookConfigs: [WebhookConfiguration] = []
+
     public init(graph: HomeGraph = HomeGraph()) {
         self.graph = graph
     }
 
     public func snapshot() async throws -> HomeGraph {
         graph
+    }
+
+    public func webhookConfigurations() async -> [WebhookConfiguration] {
+        webhookConfigs
     }
 
     public func setGraph(_ newGraph: HomeGraph) {
@@ -371,6 +380,18 @@ public actor FakeHomeKitService: HomeKitWriting {
             // the fake mirrors that observable: the next read sees the
             // written value, which the evidence read-back confirms.
             graph.homes[h].rooms[r].accessories[a].services[s].characteristics[c].valueDescription = spec.value.rendered
+            return nil
+
+        case .configureWebhook(let configuration):
+            // Device-local, not HomeKit: the fake mirrors the executor's
+            // upsert so staging tests read configurations back through the
+            // same protocol the device uses.
+            webhookConfigs.removeAll { $0.id == configuration.id }
+            webhookConfigs.append(configuration)
+            return nil
+
+        case .removeWebhook(let webhookId):
+            webhookConfigs.removeAll { $0.id == webhookId }
             return nil
         }
     }

@@ -42,13 +42,15 @@ public final class ServerCoordinator {
         tokenStore: any TokenStoring = KeychainTokenStore(),
         homeKitService: (any HomeKitWriting)? = nil,
         pairingCodes: PairingCodeManager = PairingCodeManager(),
-        proposalStoreFile: ProposalStoreFile? = ProposalStoreFile()
+        proposalStoreFile: ProposalStoreFile? = ProposalStoreFile(),
+        eventStore: HomeEventStore? = nil,
+        webhookTokens: (any WebhookTokenStoring)? = nil
     ) {
         self.port = port
         self.tokenStore = tokenStore
         self.pairingCodes = pairingCodes
         self.proposalStore = homeKitService.map {
-            ProposalStore(homeKit: $0, persistence: proposalStoreFile)
+            ProposalStore(homeKit: $0, persistence: proposalStoreFile, eventStore: eventStore, webhookTokens: webhookTokens)
         }
     }
 

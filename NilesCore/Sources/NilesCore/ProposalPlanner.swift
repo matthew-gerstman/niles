@@ -197,11 +197,14 @@ extension ProposalStore {
         homeKit: any HomeKitWriting,
         now: @escaping @Sendable () -> Date = { Date() },
         lifetime: TimeInterval = 24 * 60 * 60,
-        persistence: ProposalStoreFile? = nil
+        persistence: ProposalStoreFile? = nil,
+        eventStore: HomeEventStore? = nil,
+        webhookTokens: (any WebhookTokenStoring)? = nil
     ) {
         self.init(
             homeKit: homeKit, planWith: ProposalPlanner.planFunction,
-            now: now, lifetime: lifetime, persistence: persistence
+            now: now, lifetime: lifetime, persistence: persistence,
+            eventStore: eventStore, webhookTokens: webhookTokens
         )
     }
 }

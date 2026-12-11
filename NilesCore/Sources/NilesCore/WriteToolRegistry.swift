@@ -80,6 +80,10 @@ public struct WriteToolRegistry: Sendable {
     static let getProposalDescription =
         "Read one proposal's current state: staged/approved/executed/denied/expired/failed, its diff, the recorded evidence after execution, or the error if execution failed. Poll after every write to learn the outcome."
     static let assignAccessoryToRoomDescription = "Move an accessory to a different room."
+    /// The webhook staging contract (W4): the card shows URL, trigger list,
+    /// and token PRESENCE — the token never appears in a payload or log.
+    static let createWebhookDescription =
+        "Configure a webhook: matching home events (characteristic changes, reachability flips, scene executions — read them with get_events) are POSTed as signed state-only payloads to your endpoint. Event observation is read-only; configuring the webhook is a staged write whose review card shows the URL, the trigger list, and whether a token is configured (the token itself lives in the Keychain and is never serialized). Capture and delivery are foreground-only: nothing is observed or delivered while Niles is closed or in the background."
 
     /// The staging contract carried on every MCP write listing. The agent
     /// catalog strips exactly this suffix to recover the plain text.
@@ -562,6 +566,58 @@ public struct WriteToolRegistry: Sendable {
             inputSchema: objectSchema(
                 ["accessoryId": stringProperty("The accessory to remove (from get_rooms).")],
                 required: ["accessoryId"]
+            ),
+            annotations: Tool.Annotations(readOnlyHint: false, destructiveHint: true)
+        ),
+        Tool(
+            name: "create_webhook",
+            description: Self.createWebhookDescription + Self.stagingSuffix,
+            inputSchema: objectSchema(
+                [
+                    "url": stringProperty("The https endpoint deliveries are POSTed to (loopback http is allowed for local listeners)."),
+                    "events": .object([
+                        "type": .string("array"),
+                        "items": .object([
+                            "type": .string("string"),
+                            "enum": .array(ReadToolRegistry.eventTypeValues.map { .string($0) }),
+                        ]),
+                        "description": .string("The trigger list: which home events are delivered (characteristic-change, reachability, scene-execution)."),
+                    ]),
+                    "accessoryId": stringProperty("Optional — only deliver events for this accessory."),
+                    "token": stringProperty("Optional shared secret used to SIGN deliveries (HMAC-SHA256 in X-Niles-Signature). It is stored in the Keychain and never serialized into a payload, a proposal, or a log; the review card shows only its presence."),
+                ],
+                required: ["url", "events"]
+            ),
+            annotations: Tool.Annotations(readOnlyHint: false)
+        ),
+        Tool(
+            name: "update_webhook",
+            description: "Re-point or re-filter an existing webhook: pass the id create_webhook returned plus any of url, events (complete replacement trigger list), accessoryId, or a new token. Anything omitted keeps its current value. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
+            inputSchema: objectSchema(
+                [
+                    "webhookId": stringProperty("The webhook id create_webhook returned."),
+                    "url": stringProperty("New https endpoint (omitted = unchanged)."),
+                    "events": .object([
+                        "type": .string("array"),
+                        "items": .object([
+                            "type": .string("string"),
+                            "enum": .array(ReadToolRegistry.eventTypeValues.map { .string($0) }),
+                        ]),
+                        "description": .string("Complete replacement trigger list (omitted = unchanged)."),
+                    ]),
+                    "accessoryId": stringProperty("New accessory filter (omitted = unchanged)."),
+                    "token": stringProperty("New signing token (omitted = unchanged; stored in the Keychain, never serialized)."),
+                ],
+                required: ["webhookId"]
+            ),
+            annotations: Tool.Annotations(readOnlyHint: false)
+        ),
+        Tool(
+            name: "delete_webhook",
+            description: "DESTRUCTIVE. Delete a webhook configuration; its delivery token is removed with it. Deleting is its own staged proposal and has no undo (the prior configuration is not recoverable from any home snapshot) — the review card says so. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
+            inputSchema: objectSchema(
+                ["webhookId": stringProperty("The webhook id create_webhook returned.")],
+                required: ["webhookId"]
             ),
             annotations: Tool.Annotations(readOnlyHint: false, destructiveHint: true)
         ),

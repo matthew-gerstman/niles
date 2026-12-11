@@ -29,10 +29,41 @@ public actor HomeManagerHomeKitService: HomeKitService {
     /// the live manager directly; nothing outside NilesCore can.
     let manager = HMHomeManager()
     private let loadTimeout: Duration
+    /// Device-local webhook configurations the executor writes and the
+    /// dispatcher reads. Not HomeKit state — persisted beside the other
+    /// Niles stores. Injected: the app owns the instance so the circuit
+    /// breaker's persisted state rides the same file.
+    let webhookStore: WebhookConfigStore
 
-    public init(loadTimeout: Duration = .seconds(5)) {
+    public init(
+        loadTimeout: Duration = .seconds(5),
+        webhookStore: WebhookConfigStore = WebhookConfigStore()
+    ) {
         self.loadTimeout = loadTimeout
+        self.webhookStore = webhookStore
     }
+
+    public func webhookConfigurations() async -> [WebhookConfiguration] {
+        await webhookStore.configurations()
+    }
+
+    /// Starts delegate-based event capture into the given store — the
+    /// HomeKit push channel beside the poll diff (W4). Idempotent per
+    /// store; attachment repeats harmlessly as homes change. The app layer
+    /// calls this once at composition; the poll diff covers everything
+    /// this misses.
+    public func startEventCapture(into store: HomeEventStore) {
+        if let observer, observerEventStore === store {
+            observer.attach(to: manager)
+            return
+        }
+        let observer = HomeManagerEventObserver(store: store)
+        observer.attach(to: manager)
+        self.observer = observer
+        observerEventStore = store
+    }
+    private var observer: HomeManagerEventObserver?
+    private var observerEventStore: HomeEventStore?
 
     public func snapshot() async throws -> HomeGraph {
         try await waitForInitialLoad()

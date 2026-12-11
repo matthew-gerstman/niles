@@ -94,7 +94,7 @@ Triggers are **created disabled** — both `create` kinds (`timer`, `event`) and
 
 ## 5. Tool surface
 
-40 tools are registered. 13 are the current surface; 27 carry **DEPRECATED** markers in their own descriptions — fully functional, listed for compatibility, each one naming its unified replacement.
+44 tools are registered. 17 are the current surface; 27 carry **DEPRECATED** markers in their own descriptions — fully functional, listed for compatibility, each one naming its unified replacement.
 
 **Consolidated reads (2):** `search`, `get_details`
 
@@ -102,12 +102,14 @@ Triggers are **created disabled** — both `create` kinds (`timer`, `event`) and
 
 | Tool | Args | Notes |
 |---|---|---|
-| `create` | `kind` (room·zone·scene·group·timer·event·scene-execution·undo·batch), `homeId`, `name`, payload per kind | payload: `actions` (scenes), `serviceIds` (groups), `fireDate`/`recurrence` (timers), `events`/`endEvents`/`executeOnce`/`sceneId` (event triggers); action resources: `sceneId` (scene-execution), `proposalId` (undo), `operations` (batch) |
+| `create` | `kind` (room·zone·scene·group·timer·event·scene-execution·undo·batch·webhook), `homeId`, `name`, payload per kind | payload: `actions` (scenes), `serviceIds` (groups), `fireDate`/`recurrence` (timers), `events`/`endEvents`/`executeOnce`/`sceneId` (event triggers); action resources: `sceneId` (scene-execution), `proposalId` (undo), `operations` (batch); webhooks: `url`, `events` (trigger list), `accessoryId?`, `token?` |
 | `update` | `entityId`, `members?`·`rooms?`·`actions?`·`events`/`endEvents`/`recurrences`/`executeOnce`/`sceneId?` | declarative replace; groups·zones·scenes·event triggers |
 | `rename` | `entityId`, `newName` | room, zone, scene, group, accessory |
 | `delete` | `entityId`, `deleteLinkedTriggers?` | destructive; per-type consequences on the review card |
 
-**Dedicated, not deprecated (8):** `stage_batch` (many operations, ONE proposal — 1–20 entries, all-or-nothing planning, no `set_trigger_state` members), `execute_scene` and `write_characteristic` (device-immediate), `set_trigger_state` (arm/disarm — never absorbed into `update`), `identify_accessory`, `unblock_accessory`, `assign_accessory_to_room`, `get_proposal`.
+**Dedicated, not deprecated (11):** `stage_batch` (many operations, ONE proposal — 1–20 entries, all-or-nothing planning, no `set_trigger_state` or webhook members), `execute_scene` and `write_characteristic` (device-immediate), `set_trigger_state` (arm/disarm — never absorbed into `update`), `identify_accessory`, `unblock_accessory`, `assign_accessory_to_room`, `get_proposal`, and the webhook surface: `create_webhook` (stage a URL + trigger list + optional signing token), `update_webhook` (re-point or re-filter), `delete_webhook` (destructive; removes the token with it).
+
+**Home events (`get_events`):** a read tool over the home event log — characteristic changes, reachability flips, and scene executions with timestamps, filterable by `accessoryId`, `type`, and `since`. **Capture is foreground-only**: events are recorded only while Niles is open and in the foreground, and periods without capture appear as explicit `gap` entries — a gap means unobserved time, never a quiet home. Webhook delivery of these events is configured through the staged `create_webhook`/`update_webhook`/`delete_webhook` writes; payloads carry home state only (never the token), deliveries are HMAC-SHA256-signed in `X-Niles-Signature` when a token is configured, and a circuit breaker stops delivery after repeated failures until a human resets it in the queue screen.
 
 **Deprecated per-type predecessors (27):**
 - Reads: `get_homes`, `get_rooms`, `get_zones`, `get_scenes`, `get_service_groups`, `get_triggers`

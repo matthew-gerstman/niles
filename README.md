@@ -23,8 +23,8 @@ Point your agent at [SKILL.md](SKILL.md) — a ready-made skill covering discove
 
 | Class | Tools |
 |---|---|
-| Reads (no approval) | `get_homes`, `get_rooms`, `get_zones`, `get_scenes`, `get_service_groups`, `get_triggers` |
-| Staged writes | `create_room`, `rename_room`, `delete_room`, `create_zone`, `rename_zone`, `delete_zone`, `set_zone_rooms`, `create_scene`, `set_scene_actions`, `rename_scene`, `delete_scene`, `create_service_group`, `rename_service_group`, `delete_service_group`, `set_service_group_members`, `create_timer_trigger`, `create_event_trigger`, `update_event_trigger`, `delete_trigger`, `set_trigger_state`, `rename_accessory`, `assign_accessory_to_room`, `identify_accessory`, `unblock_accessory`, `remove_accessory` |
+| Reads (no approval) | `get_homes`, `get_rooms`, `get_zones`, `get_scenes`, `get_service_groups`, `get_triggers`, `get_events` (home event log — foreground-only capture, explicit gap markers) |
+| Staged writes | `create_room`, `rename_room`, `delete_room`, `create_zone`, `rename_zone`, `delete_zone`, `set_zone_rooms`, `create_scene`, `set_scene_actions`, `rename_scene`, `delete_scene`, `create_service_group`, `rename_service_group`, `delete_service_group`, `set_service_group_members`, `create_timer_trigger`, `create_event_trigger`, `update_event_trigger`, `delete_trigger`, `set_trigger_state`, `rename_accessory`, `assign_accessory_to_room`, `identify_accessory`, `unblock_accessory`, `remove_accessory`, `create_webhook`, `update_webhook`, `delete_webhook` |
 | Device-immediate (on approval) | `write_characteristic`, `execute_scene` |
 | Proposal status | `get_proposal` |
 

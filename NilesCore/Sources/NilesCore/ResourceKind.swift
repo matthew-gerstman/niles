@@ -98,17 +98,16 @@ public extension ResourceKind {
         }
     }
 
-    /// Whether the core implements the kind today. `webhook`, `alias`,
-    /// `device-map`, and `event-query` are declared now — they are the W4/W5
-    /// extension points, each becoming one registry entry — but their
-    /// pipelines have not landed, and the core refuses them by name until
-    /// they do.
+    /// Whether the core implements the kind today. `webhook` and
+    /// `event-query` landed with W4; `alias` and `device-map` remain
+    /// declared-but-unimplemented — the W5 extension points, each becoming
+    /// one registry entry — and the core refuses them by name until then.
     var isImplemented: Bool {
         switch self {
         case .scene, .room, .zone, .serviceGroup, .trigger, .accessory,
-            .sceneExecution, .undo, .batch:
+            .sceneExecution, .undo, .batch, .webhook, .eventQuery:
             true
-        case .webhook, .alias, .deviceMap, .eventQuery:
+        case .alias, .deviceMap:
             false
         }
     }
@@ -149,6 +148,7 @@ public enum ResourceRegistry {
         CreateKind(accept: "scene-execution", resource: .sceneExecution, tool: "execute_scene"),
         CreateKind(accept: "undo", resource: .undo, tool: "undo_proposal"),
         CreateKind(accept: "batch", resource: .batch, tool: "stage_batch"),
+        CreateKind(accept: "webhook", resource: .webhook, tool: "create_webhook"),
     ]
 
     /// The per-type tool call a create-kind string resolves to, or nil for an
@@ -237,5 +237,10 @@ public enum ResourceRegistry {
         .sceneExecution: ["execute_scene"],
         .undo: ["create"],
         .batch: ["stage_batch"],
+        // W4: webhook configuration stages through the store's webhook path
+        // (its token argument never reaches a plan). `get_events` is a READ
+        // tool over `event-query` — read tools bypass the pipeline and stay
+        // out of this registry (see ResourceRegistryConsistencyTests).
+        .webhook: ["create_webhook", "update_webhook", "delete_webhook"],
     ]
 }

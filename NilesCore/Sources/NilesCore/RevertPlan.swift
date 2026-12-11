@@ -369,6 +369,18 @@ enum RevertPlanBuilder {
         // accessory's hardware cannot be re-paired from here.
         case .executeActionSet, .identifyAccessory, .unblockAccessory, .removeAccessory:
             return nil
+
+        // Webhook configuration: a save's inverse is removing it (the
+        // deletion rides the normal staged pipeline). A delete's prior
+        // configuration is not in any graph snapshot, so it has no
+        // honest revert — the delete review card says so up front.
+        case .configureWebhook(let config):
+            return BuiltRevert(
+                operations: [.removeWebhook(webhookId: config.id)],
+                memberRestore: nil, recreatedNames: []
+            )
+        case .removeWebhook:
+            return nil
         }
     }
 

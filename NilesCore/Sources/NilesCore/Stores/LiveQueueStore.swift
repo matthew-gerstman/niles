@@ -47,6 +47,34 @@ public final class LiveQueueStore: QueueViewModel, ActivityViewModel {
     /// Undo failures from each proposal's most recent tap, surfaced inline on
     /// the activity card until the next attempt or dismissal.
     public private(set) var undoFailures: [String: ActivityUndoFailure] = [:]
+    /// The webhook circuit breaker's state (W4), as of the last refresh:
+    /// nil while armed, the trip reason while tripped. Reset is the human's
+    /// action — `resetWebhookBreaker` — never an automatic recovery.
+    public private(set) var webhookBreakerReason: String?
+
+    /// Written by the poll fan-out (`LiveNilesStore.refresh`) from the
+    /// dispatcher's breaker.
+    public func applyBreakerState(_ state: CircuitBreaker.PersistedState?) {
+        guard let state, state.tripped else {
+            webhookBreakerReason = nil
+            return
+        }
+        webhookBreakerReason = state.reason ?? "Webhook delivery failed repeatedly."
+    }
+
+    /// The tripped breaker's manual reset — the queue screen's tap. A tap
+    /// that misses an armed breaker is a no-op, not an error.
+    public func resetWebhookBreaker() {
+        guard webhookBreakerReason != nil else { return }
+        Task { [weak self] in
+            await self?.root?.webhooks?.resetBreaker()
+            if let state = await self?.root?.webhooks?.breakerState {
+                self?.applyBreakerState(state)
+            } else {
+                self?.applyBreakerState(nil)
+            }
+        }
+    }
 
     public var pendingProposals: [NilesProposal] {
         proposals.filter(\.isPending)

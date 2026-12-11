@@ -20,6 +20,18 @@ import HomeKit
 /// boundary: resolution and every call stay inside this actor.
 extension HomeManagerHomeKitService: HomeKitWriting {
     public func perform(_ operation: HomeKitOperation) async throws -> String? {
+        // Webhook configuration is device-local — it never touches HomeKit
+        // and needs no resolution; it saves to the local config store.
+        switch operation {
+        case .configureWebhook(let configuration):
+            await webhookStore.save(configuration)
+            return nil
+        case .removeWebhook(let webhookId):
+            await webhookStore.remove(id: webhookId)
+            return nil
+        default:
+            break
+        }
         try await waitForInitialLoad()
         let view = Self.homeView(from: manager.homes)
         let steps = try DeviceWriteResolver.resolve(operation, in: view)
