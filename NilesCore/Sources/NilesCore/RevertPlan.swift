@@ -364,6 +364,33 @@ enum RevertPlanBuilder {
                 memberRestore: nil, recreatedNames: []
             )
 
+        // Aliases are Niles-local graph metadata; the prior alias layer of
+        // the pre-execution graph is the recorded prior state. A set on a
+        // target with no prior alias reverts to removing the created entry
+        // (by the id execution returned); a set over an existing alias
+        // reverts to the prior text (same target, same id); a removal
+        // reverts to re-setting the prior entry.
+        case .setAlias(let accessoryId, let serviceId, _):
+            if let prior = graph.aliases.first(where: { $0.accessoryId == accessoryId && $0.serviceId == serviceId }) {
+                return BuiltRevert(
+                    operations: [.setAlias(accessoryId: accessoryId, serviceId: serviceId, alias: prior.alias)],
+                    memberRestore: nil, recreatedNames: []
+                )
+            }
+            guard let id = createdId else { return nil }
+            return BuiltRevert(
+                operations: [.removeAlias(aliasId: id)],
+                memberRestore: nil, recreatedNames: []
+            )
+        case .removeAlias(let aliasId):
+            guard let prior = graph.aliases.first(where: { $0.id == aliasId }) else { return nil }
+            return BuiltRevert(
+                operations: [.setAlias(
+                    accessoryId: prior.accessoryId, serviceId: prior.serviceId, alias: prior.alias
+                )],
+                memberRestore: nil, recreatedNames: []
+            )
+
         // No meaningful inverse: a scene run has no observable before, a
         // flash or unblock changes nothing persistent, and a removed
         // accessory's hardware cannot be re-paired from here.

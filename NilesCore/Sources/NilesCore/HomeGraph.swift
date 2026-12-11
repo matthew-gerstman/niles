@@ -14,10 +14,30 @@ public struct HomeGraph: Codable, Sendable, Equatable {
     /// `HMHomeManager.authorizationStatus` — manager-level, not per-home
     /// (there is one grant for the whole app, not one per home).
     public var authorizationStatus: String?
+    /// Niles-local metadata, never HomeKit state: the user-defined device
+    /// aliases the device map renders (spec art_nM0AhJg8, W5). The fake
+    /// keeps them in its graph; the real adapter re-injects the persisted
+    /// table into every snapshot it builds, so one snapshot is one
+    /// consistent view of home + aliases.
+    public var aliases: [DeviceAlias]
 
-    public init(homes: [Home] = [], authorizationStatus: String? = nil) {
+    public init(homes: [Home] = [], authorizationStatus: String? = nil, aliases: [DeviceAlias] = []) {
         self.homes = homes
         self.authorizationStatus = authorizationStatus
+        self.aliases = aliases
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case homes, authorizationStatus, aliases
+    }
+
+    /// Graphs captured before the Niles-local alias layer existed must
+    /// still decode; aliases default to empty.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        homes = try container.decode([Home].self, forKey: .homes)
+        authorizationStatus = try container.decodeIfPresent(String.self, forKey: .authorizationStatus)
+        aliases = try container.decodeIfPresent([DeviceAlias].self, forKey: .aliases) ?? []
     }
 
     public struct Home: Codable, Sendable, Equatable {

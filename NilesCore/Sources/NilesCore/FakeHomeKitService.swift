@@ -393,6 +393,36 @@ public actor FakeHomeKitService: HomeKitWriting {
         case .removeWebhook(let webhookId):
             webhookConfigs.removeAll { $0.id == webhookId }
             return nil
+
+        case .setAlias(let accessoryId, let serviceId, let alias):
+            // Aliases are Niles-local graph metadata, not HomeKit state —
+            // the fake mutates its graph's alias layer directly. The target
+            // must exist (the planner checks at stage time; execution
+            // re-checks against drift). Same target keeps its id.
+            guard graph.homes.flatMap(\.rooms).flatMap(\.accessories).contains(where: { $0.id == accessoryId })
+            else {
+                throw HomeKitWriteError.objectMissing("No accessory \(accessoryId) to alias.")
+            }
+            if let index = graph.aliases.firstIndex(where: { $0.accessoryId == accessoryId && $0.serviceId == serviceId }) {
+                let kept = graph.aliases[index]
+                graph.aliases[index] = DeviceAlias(
+                    id: kept.id, alias: alias, accessoryId: accessoryId,
+                    serviceId: serviceId, createdAt: kept.createdAt
+                )
+                return kept.id
+            }
+            let id = nextId(prefix: "alias", existing: graph.aliases.map(\.id))
+            graph.aliases.append(
+                DeviceAlias(id: id, alias: alias, accessoryId: accessoryId, serviceId: serviceId, createdAt: Date())
+            )
+            return id
+
+        case .removeAlias(let aliasId):
+            guard let index = graph.aliases.firstIndex(where: { $0.id == aliasId }) else {
+                throw HomeKitWriteError.objectMissing("No alias \(aliasId) to remove.")
+            }
+            graph.aliases.remove(at: index)
+            return nil
         }
     }
 

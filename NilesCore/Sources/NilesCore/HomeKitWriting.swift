@@ -372,6 +372,15 @@ public enum HomeKitOperation: Codable, Sendable, Equatable, Hashable {
     case configureWebhook(WebhookConfiguration)
     /// Delete one webhook configuration (and, at the app layer, its token).
     case removeWebhook(webhookId: String)
+
+    /// Set (or re-set) a user-defined alias on one accessory service —
+    /// Niles-local metadata for the LLM device map, never HomeKit state.
+    /// `perform` upserts per (accessoryId, serviceId): the same target
+    /// keeps its alias id, so undo restores the prior text in place.
+    /// Executors return the alias id.
+    case setAlias(accessoryId: String, serviceId: String?, alias: String)
+    /// Remove one user-defined alias by id — the inverse of `setAlias`.
+    case removeAlias(aliasId: String)
 }
 
 /// Read access plus the mutation vocabulary proposals execute.

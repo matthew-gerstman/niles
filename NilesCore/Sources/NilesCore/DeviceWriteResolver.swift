@@ -405,6 +405,13 @@ enum DeviceWriteResolver {
             let resolvedHome = try home(id: homeId, in: view)
             let resolvedAccessory = try accessory(id: accessoryId, in: resolvedHome)
             return [.removeAccessory(homeId: resolvedHome.id, accessoryId: resolvedAccessory.id)]
+        case .setAlias, .removeAlias:
+            // Aliases are Niles-local metadata — `perform` applies them to
+            // the alias store before the resolver ever runs. Reaching here
+            // means a caller bypassed the executor's interception.
+            throw HomeKitWriteError.invalidOperation(
+                "Alias operations are Niles-local metadata and never resolve to device steps."
+            )
         case .writeCharacteristic(let homeId, let spec):
             let home = try home(id: homeId, in: view)
             let target = try resolveTarget(spec, in: home)

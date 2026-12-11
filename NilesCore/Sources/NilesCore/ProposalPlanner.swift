@@ -21,9 +21,10 @@ public enum ProposalPlanner {
         case invalidInput(String)
         case noChange(String)
         case validationFailed([String])
-        /// No room, zone, scene, service group, trigger, or accessory in the
-        /// graph carries this id — the unified verbs' resolution failure.
+        /// The unified verbs' resolution failure.
         case unknownEntity(String)
+        /// No alias with this id in the graph's Niles-local alias layer.
+        case unknownAlias(String)
 
         /// Agent-readable text; the tool layer surfaces it in-band.
         public var message: String {
@@ -60,6 +61,8 @@ public enum ProposalPlanner {
             case .unknownEntity(let id):
                 "No room, zone, scene, service group, trigger, or accessory with id “\(id)”. "
                     + "Resolve ids with search or get_details first."
+            case .unknownAlias(let id):
+                "No alias with id \(id). Aliases are listed per accessory in get_device_map."
             }
         }
     }
@@ -137,6 +140,12 @@ public enum ProposalPlanner {
                 accessoryId: accessoryId, service: service, characteristic: characteristic,
                 value: value, graph: graph
             )
+        case .setAlias(let accessoryId, let serviceId, let alias):
+            return try setAlias(accessoryId: accessoryId, serviceId: serviceId, alias: alias, graph: graph)
+        case .updateAlias(let aliasId, let alias):
+            return try updateAlias(aliasId: aliasId, alias: alias, graph: graph)
+        case .removeAlias(let aliasId):
+            return try removeAlias(aliasId: aliasId, graph: graph)
         case .undoProposal(let proposalId):
             // Unreachable through `ProposalStore.stage` — kind-undo calls
             // intercept there, before planning. Reached only as a batch

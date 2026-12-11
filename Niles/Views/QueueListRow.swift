@@ -214,7 +214,7 @@ struct QueueListRow: View {
             Label("Undo conflicted", systemImage: "exclamationmark.triangle.fill")
                 .font(.caption)
                 .foregroundStyle(Color.orange)
-        } else if let status = statusLabel(for: proposal.state) {
+        } else if let status = statusLabel(for: proposal) {
             Label(status.text, systemImage: status.symbol)
                 .font(.caption)
                 .foregroundStyle(status.color)
@@ -256,11 +256,16 @@ struct QueueListRow: View {
     }
 
     /// Settled state → SF Symbol + label. Staged and approved rows are still
-    /// mid-decision, so they carry no settled status.
-    private func statusLabel(for state: ProposalState) -> (text: String, symbol: String, color: Color)? {
-        switch state {
+    /// mid-decision, so they carry no settled status. An executed row reads
+    /// as applied (green) only when every ran check verified (W5) —
+    /// unconfirmed evidence keeps the badge amber, never a clean green.
+    private func statusLabel(for proposal: NilesProposal) -> (text: String, symbol: String, color: Color)? {
+        switch proposal.state {
         case .staged, .approved: return nil
-        case .executed: return ("Executed", "checkmark.circle.fill", .green)
+        case .executed:
+            return proposal.isCleanlyApplied
+                ? ("Executed", "checkmark.circle.fill", .green)
+                : ("Executed — unconfirmed", "exclamationmark.triangle.fill", .orange)
         case .denied: return ("Denied", "xmark.circle.fill", .red)
         case .expired: return ("Expired", "clock.badge.xmark", .orange)
         case .failed: return ("Failed", "xmark.octagon.fill", .red)
@@ -280,6 +285,10 @@ struct QueueListRow: View {
         let allConfirmed = confirmed == proposal.evidence.count
         guard proposal.evidence.count > 1 || !allConfirmed else { return nil }
         var text = "\(confirmed) of \(proposal.evidence.count) checks confirmed"
+        let unconfirmed = proposal.evidence.filter { $0.verification == .writeUnconfirmed }.count
+        if unconfirmed > 0 {
+            text += " · \(unconfirmed) unconfirmed"
+        }
         let notRun = proposal.evidence.filter(\.notRun).count
         if notRun > 0 {
             text += " · \(notRun) not run"

@@ -35,12 +35,20 @@ public actor HomeManagerHomeKitService: HomeKitService {
     /// breaker's persisted state rides the same file.
     let webhookStore: WebhookConfigStore
 
+    /// The Niles-local alias table (spec art_nM0AhJg8, W5). Aliases are
+    /// never HomeKit state: writes apply here, and every snapshot re-injects
+    /// the table so readers see one consistent view. File-backed by default;
+    /// tests pass a temp-directory store or an in-memory seed.
+    let aliasStore: DeviceAliasStore
+
     public init(
         loadTimeout: Duration = .seconds(5),
-        webhookStore: WebhookConfigStore = WebhookConfigStore()
+        webhookStore: WebhookConfigStore = WebhookConfigStore(),
+        aliasStore: DeviceAliasStore = DeviceAliasStore()
     ) {
         self.loadTimeout = loadTimeout
         self.webhookStore = webhookStore
+        self.aliasStore = aliasStore
     }
 
     public func webhookConfigurations() async -> [WebhookConfiguration] {
@@ -78,6 +86,8 @@ public actor HomeManagerHomeKitService: HomeKitService {
         // only its value is unknown.
         let rendered = await Self.readCharacteristicValues(in: manager.homes)
         Self.applyingValues(rendered, to: &graph)
+        // The Niles-local alias layer rides every snapshot (W5).
+        graph.aliases = await aliasStore.all()
         return graph
     }
 

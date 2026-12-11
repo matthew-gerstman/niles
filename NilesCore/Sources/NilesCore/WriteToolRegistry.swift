@@ -37,7 +37,10 @@ public struct WriteToolRegistry: Sendable {
                 guard let id = arguments?["proposalId"]?.stringValue else {
                     throw ProposalStoreError.invalidArguments("Missing required argument “proposalId”.")
                 }
-                let proposal = try await store.proposal(id: id)
+                // The poll IS the fresh read (W5): an executed proposal with
+                // write_unconfirmed evidence re-reads the home here, and a
+                // read that now agrees promotes the entries to verified.
+                let proposal = try await store.reconfirm(id: id)
                 return try Self.result(proposal, summary: Self.statusSummary(for: proposal))
             }
             if name == "stage_batch" {
@@ -70,7 +73,7 @@ public struct WriteToolRegistry: Sendable {
     /// clients, accessory ids for the agent) is described on each schema's
     /// own arguments, never in the shared text.
     static let createDescription =
-        "Create an object: a room, zone, scene, group, or automation (timer or event trigger). Payload depends on kind — groups take a member list, scenes take actions (characteristic writes — Niles never executes scenes), timers take a fire date and optional recurrence, event triggers take events. Automations are created DISABLED — arming one requires a separate set_trigger_state approval. Zone names are unique per home. Execution, undo, and batching are resources too: kind \"scene-execution\" runs a scene now, kind \"undo\" stages the paired revert of an executed proposal (pass its proposalId — the revert itself waits for approval), and kind \"batch\" wraps 1–20 operations into one proposal; the friendlier wrappers are execute_scene and stage_batch."
+        "Create an object: a room, zone, scene, group, or automation (timer or event trigger). Payload depends on kind — groups take a member list, scenes take actions (characteristic writes — Niles never executes scenes), timers take a fire date and optional recurrence, event triggers take events. Automations are created DISABLED — arming one requires a separate set_trigger_state approval. Zone names are unique per home. Kind \"alias\" sets a user-defined device alias (pass accessoryId and alias). Execution, undo, and batching are resources too: kind \"scene-execution\" runs a scene now, kind \"undo\" stages the paired revert of an executed proposal (pass its proposalId — the revert itself waits for approval), and kind \"batch\" wraps 1–20 operations into one proposal; the friendlier wrappers are execute_scene and stage_batch."
     static let updateDescription =
         "Replace an object's complete contents — declarative: anything absent from the list is removed. Groups take members, zones take rooms, scenes take actions (characteristic writes), and event triggers take events (plus optional endEvents, recurrences, executeOnce, or a new sceneId). Timer triggers have no event list — set_trigger_state moves their schedule, and arming is always its own proposal. Editing never changes a trigger's armed state."
     static let renameDescription =
@@ -630,6 +633,42 @@ public struct WriteToolRegistry: Sendable {
             ),
             annotations: Tool.Annotations(readOnlyHint: true)
         ),
+        Tool(
+            name: "set_alias",
+            description:
+                "Set a user-friendly alias on an accessory (or one service of it) — the name agents see in get_device_map. "
+                + "Aliases are Niles-side metadata; they change nothing in the Home app or for Siri." + Self.stagingSuffix,
+            inputSchema: objectSchema(
+                [
+                    "accessoryId": stringProperty("The accessory to alias (from get_rooms or get_device_map)."),
+                    "serviceId": stringProperty("Optional: alias one service of the accessory instead of the whole accessory."),
+                    "alias": stringProperty("The alias to set."),
+                ],
+                required: ["accessoryId", "alias"]
+            ),
+            annotations: Tool.Annotations(readOnlyHint: false)
+        ),
+        Tool(
+            name: "update_alias",
+            description: "Rename an existing alias by id (aliases are listed per accessory in get_device_map)." + Self.stagingSuffix,
+            inputSchema: objectSchema(
+                [
+                    "aliasId": stringProperty("The alias to rename (from get_device_map)."),
+                    "alias": stringProperty("The new alias text."),
+                ],
+                required: ["aliasId", "alias"]
+            ),
+            annotations: Tool.Annotations(readOnlyHint: false)
+        ),
+        Tool(
+            name: "remove_alias",
+            description: "Remove a user-defined alias by id. The accessory itself is untouched." + Self.stagingSuffix,
+            inputSchema: objectSchema(
+                ["aliasId": stringProperty("The alias to remove (from get_device_map).")],
+                required: ["aliasId"]
+            ),
+            annotations: Tool.Annotations(readOnlyHint: false)
+        ),
     ]
 
     private static let sceneActionsProperty: Value = .object([
@@ -806,7 +845,16 @@ public struct WriteToolRegistry: Sendable {
             lines.append(line)
         }
         for evidence in proposal.evidence {
-            let mark = evidence.confirmed ? "✓" : "✗"
+            // The W5 verification marks: ✓ verified, ✗ write_failed,
+            // ? write_unconfirmed (accepted, needs a fresh read — never
+            // success), − not run.
+            let mark: String
+            switch evidence.verification {
+            case .verified: mark = "✓"
+            case .writeFailed: mark = "✗"
+            case .writeUnconfirmed: mark = "?"
+            case .notRun: mark = "−"
+            }
             lines.append("\(mark) \(evidence.claim) — \(evidence.observed)")
         }
         if let error = proposal.error {
