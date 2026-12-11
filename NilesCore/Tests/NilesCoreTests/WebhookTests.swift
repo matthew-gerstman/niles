@@ -238,10 +238,16 @@ import Testing
         let create = try await configuredHarness(harness, token: token)
         _ = try await harness.store.approve(id: create.id)
 
-        let delete = try await harness.store.stageWebhook(call: WebhookCall(
-            kind: .delete, webhookId: harness.store.allProposals().first(where: { $0.tool == "create_webhook" })?.id ?? ""
-        ))
-        _ = try await harness.store.deny(id: delete.id)
+        // Deleting by proposal id is refused: webhook ids come from the
+        // executor's configuration list, never the proposal queue.
+        do {
+            _ = try await harness.store.stageWebhook(call: WebhookCall(
+                kind: .delete, webhookId: harness.store.allProposals().first(where: { $0.tool == "create_webhook" })?.id ?? ""
+            ))
+            Issue.record("staging a delete with a proposal id was accepted")
+        } catch {
+            // The refusal is the expected path.
+        }
 
         // Now a real deletion of the config (by its webhook id, not proposal
         // id): re-stage through the executor's config list.

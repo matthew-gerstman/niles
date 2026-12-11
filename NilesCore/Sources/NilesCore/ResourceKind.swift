@@ -98,17 +98,16 @@ public extension ResourceKind {
         }
     }
 
-    /// Whether the core implements the kind today. `webhook`, `alias`,
-    /// `device-map`, and `event-query` are declared now — they are the W4/W5
-    /// extension points, each becoming one registry entry — but their
-    /// pipelines have not landed, and the core refuses them by name until
-    /// they do.
+    /// Whether the core implements the kind today. `webhook` and
+    /// `event-query` landed with W4; `alias` and `device-map` remain
+    /// declared-but-unimplemented — the W5 extension points, each becoming
+    /// one registry entry — and the core refuses them by name until then.
     var isImplemented: Bool {
         switch self {
         case .scene, .room, .zone, .serviceGroup, .trigger, .accessory,
-            .sceneExecution, .undo, .batch:
+            .sceneExecution, .undo, .batch, .webhook, .eventQuery:
             true
-        case .webhook, .alias, .deviceMap, .eventQuery:
+        case .alias, .deviceMap:
             false
         }
     }
