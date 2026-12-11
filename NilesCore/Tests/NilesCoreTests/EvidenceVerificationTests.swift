@@ -56,6 +56,10 @@ import Testing
             try await visible.snapshot()
         }
 
+        func webhookConfigurations() async -> [WebhookConfiguration] {
+            []
+        }
+
         func perform(_ operation: HomeKitOperation) async throws -> String? {
             if case .renameRoom = operation {
                 _ = try await visible.perform(operation)
