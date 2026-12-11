@@ -255,7 +255,9 @@ import Testing
         #expect(batch.state == .staged)
         #expect(try await store.approve(id: batch.id).state == .executed)
         let graph = try await fakeSnapshot(store)
-        #expect(graph.aliases.first?.alias == "Porch Lights")
+        // The fixture already seeds "Reading Lamp" on acc-lamp; the batch's
+        // alias lands beside it — assert on the entry, not on ordering.
+        #expect(graph.aliases.contains { $0.alias == "Porch Lights" && $0.accessoryId == "acc-gang" })
     }
 
     private func fakeSnapshot(_ store: ProposalStore) async throws -> HomeGraph {
