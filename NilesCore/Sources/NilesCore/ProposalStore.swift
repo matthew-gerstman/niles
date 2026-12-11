@@ -323,7 +323,7 @@ public actor ProposalStore {
             }
             let endpoint: URL
             if let urlText = call.url, !urlText.isEmpty {
-                endpoint = try Self.mapPlmapPlanning { try WebhookPlanning.parseURL(urlText) }
+                endpoint = try Self.mapPlanning { try WebhookPlanning.parseURL(urlText) }
             } else {
                 endpoint = currentConfig.url
             }
@@ -782,27 +782,6 @@ public actor ProposalStore {
     /// `prop_` + 12 hex characters, e.g. `prop_8f2a01b3c4d5`.
     static func newId() -> String {
         let hex = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
-        return "prop_\(hex.prefix(12))"
-    }
-}
-� the in-memory store stays
-    /// authoritative for the session.
-    private func persistSnapshot() {
-        guard let persistence else { return }
-        persistence.persist(ProposalPersistedState(
-            proposals: proposals,
-            operations: operations,
-            revertPlans: revertPlans
-        ))
-    }
-
-    /// `prop_` + 12 hex characters, e.g. `prop_8f2a01b3c4d5`.
-    static func newId() -> String {
-        let hex = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
-        return "prop_\(hex.prefix(12))"
-    }
-}
-ased()
         return "prop_\(hex.prefix(12))"
     }
 }

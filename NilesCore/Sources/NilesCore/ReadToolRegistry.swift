@@ -28,6 +28,7 @@ import MCP
 /// names to `call(name:arguments:)`.
 public struct ReadToolRegistry: Sendable {
     public let service: any HomeKitService
+
     /// The home event log (W4) — nil where capture is not wired, in which
     /// case `get_events` refuses by name rather than reading as an empty log.
     private let eventStore: HomeEventStore?
@@ -697,7 +698,13 @@ public struct ReadToolRegistry: Sendable {
                                 serviceCount: accessory.services.count,
                                 services: slice
                             )
-    agedResult(
+                        )
+                    )
+                }
+            }
+            if let zone = home.zones.first(where: { $0.id == id }), kind == .zone {
+                let roomIds = Set(zone.roomIds)
+                return Self.pagedResult(
                     plainUnits(home.rooms.filter { roomIds.contains($0.id) }
                         .map { RoomRef(id: $0.id, name: $0.name) }),
                     arguments: arguments,
@@ -1553,12 +1560,6 @@ private extension HomeGraph.Accessory {
 
 private extension HomeGraph.AccessoryService {
     func withCharacteristics(_ characteristics: [HomeGraph.CharacteristicRef]) -> HomeGraph.AccessoryService {
-        HomeGraph.AccessoryService(
-            id: id, name: name, serviceType: serviceType, characteristics: characteristics
-        )
-    }
-}
-teristics(_ characteristics: [HomeGraph.CharacteristicRef]) -> HomeGraph.AccessoryService {
         HomeGraph.AccessoryService(
             id: id, name: name, serviceType: serviceType, characteristics: characteristics
         )
