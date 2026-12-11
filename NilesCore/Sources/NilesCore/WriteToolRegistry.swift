@@ -87,6 +87,8 @@ public struct WriteToolRegistry: Sendable {
     /// and token PRESENCE — the token never appears in a payload or log.
     static let createWebhookDescription =
         "Configure a webhook: matching home events (characteristic changes, reachability flips, scene executions — read them with get_events) are POSTed as signed state-only payloads to your endpoint. Event observation is read-only; configuring the webhook is a staged write whose review card shows the URL, the trigger list, and whether a token is configured (the token itself lives in the Keychain and is never serialized). Capture and delivery are foreground-only: nothing is observed or delivered while Niles is closed or in the background."
+    static let renameServiceDescription =
+        "Rename one service of an accessory — one gang of a multi-gang accessory (e.g. the second button bank of a 4-gang switch). Address the service with exactly one selector: service (its id, name, or type) or serviceIndex (its 1-based Label Index, from get_rooms full detail). Ambiguous selectors fail naming every candidate; renames never fail silently onto the wrong gang. Display As is not supported — HomeKit exposes no public write for it."
 
     /// The staging contract carried on every MCP write listing. The agent
     /// catalog strips exactly this suffix to recover the plain text.
@@ -364,11 +366,15 @@ public struct WriteToolRegistry: Sendable {
         ),
         Tool(
             name: "write_characteristic",
-            description: "Write a value to one of an accessory's characteristics NOW — the change applies to the device as soon as a human approves it (device-immediate; the review card shows the current and target values). The target matches by friendly name or type UUID, e.g. On, Brightness, or 00000008-0000-1000-8000-0026BB765291. The value must fit the characteristic's declared metadata (type and range) or staging rejects it. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
+            description: "Write a value to one of an accessory's characteristics NOW — the change applies to the device as soon as a human approves it (device-immediate; the review card shows the current and target values). The target matches by friendly name or type UUID, e.g. On, Brightness, or 00000008-0000-1000-8000-0026BB765291. On a multi-gang accessory, pass serviceIndex to pick the gang. The value must fit the characteristic's declared metadata (type and range) or staging rejects it. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
             inputSchema: objectSchema(
                 [
                     "accessoryId": stringProperty("The accessory to write (from get_rooms)."),
-                    "service": stringProperty("Optional service name or type; defaults to the first service carrying the characteristic."),
+                    "service": stringProperty("Optional service name, type, or id; defaults to the first service carrying the characteristic. Pass this OR serviceIndex, never both."),
+                    "serviceIndex": .object([
+                        "type": .string("integer"),
+                        "description": .string("Optional 1-based ServiceLabelIndex — which gang of a multi-gang accessory to write (from get_rooms detail \"full\"). Pass this OR service, never both."),
+                    ]),
                     "characteristic": stringProperty("The characteristic to write, by friendly name or type UUID, e.g. On or Brightness."),
                     "value": .object([
                         "description": .string("The target value: number, string, or boolean."),
@@ -534,6 +540,23 @@ public struct WriteToolRegistry: Sendable {
             annotations: Tool.Annotations(readOnlyHint: false)
         ),
         Tool(
+            name: "rename_service",
+            description: Self.renameServiceDescription + Self.stagingSuffix,
+            inputSchema: objectSchema(
+                [
+                    "accessoryId": stringProperty("The accessory whose service is renamed (from get_rooms)."),
+                    "service": stringProperty("Selector, spelling 1 of 2: the service's id, name, or type. Pass this OR serviceIndex, never both."),
+                    "serviceIndex": .object([
+                        "type": .string("integer"),
+                        "description": .string("Selector, spelling 2 of 2: the service's 1-based Label Index — which gang of a multi-gang accessory (from get_rooms detail \"full\"). Pass this OR service, never both."),
+                    ]),
+                    "name": stringProperty("The service's new name."),
+                ],
+                required: ["accessoryId", "name"]
+            ),
+            annotations: Tool.Annotations(readOnlyHint: false)
+        ),
+        Tool(
             name: "identify_accessory",
             description: "Identify an accessory: it flashes its light or beeps so a human can spot it. Harmless but physical. Rejected at staging when the accessory has no Identify capability. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
             inputSchema: objectSchema(
@@ -682,7 +705,11 @@ public struct WriteToolRegistry: Sendable {
                 ]),
                 "service": .object([
                     "type": .string("string"),
-                    "description": .string("Optional service name or type; defaults to the accessory's primary service."),
+                    "description": .string("Optional service name, type, or id; defaults to the accessory's primary service. Pass this OR serviceIndex, never both."),
+                ]),
+                "serviceIndex": .object([
+                    "type": .string("integer"),
+                    "description": .string("Optional 1-based ServiceLabelIndex — which gang of a multi-gang accessory to write (from get_rooms detail \"full\"). Pass this OR service, never both. Without a selector, an ambiguous write warns naming every candidate service."),
                 ]),
                 "characteristic": .object([
                     "type": .string("string"),

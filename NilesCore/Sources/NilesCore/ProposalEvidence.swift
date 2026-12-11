@@ -188,8 +188,17 @@ public enum ProposalEvidenceCollector {
                     confirmed: false
                 )
             }
+            guard let home = graph.homes.first(where: { $0.scenes.contains { $0.id == sceneId } }) else {
+                return ProposalEvidence(
+                    claim: subject("Scene", scene.name, sceneId) + " actions updated",
+                    observed: "Scene \(sceneId) not found after execution",
+                    confirmed: false
+                )
+            }
             let current = scene.actions.map(SceneActionKey.init(action:))
-            let confirmed = add.allSatisfy { spec in current.contains(SceneActionKey(spec: spec)) }
+            // Specs resolve through the same canonical rule the diff ran —
+            // serviceIndex/service spellings compare by resolved service id.
+            let confirmed = add.allSatisfy { spec in current.contains(SceneActionKey(spec: spec, resolvingIn: home)) }
                 && remove.allSatisfy { key in !current.contains(key) }
             let noun = scene.actions.count == 1 ? "action" : "actions"
             return ProposalEvidence(
@@ -391,6 +400,18 @@ public enum ProposalEvidenceCollector {
                 observed: accessory.map { "Accessory now named “\($0.name)”" }
                     ?? "Accessory \(accessoryId) not found after execution",
                 confirmed: accessory?.name == to
+            )
+
+        case .renameService(_, let target, let to):
+            let accessory = graph.homes.flatMap(\.rooms).flatMap(\.accessories).first { $0.id == target.accessoryId }
+            let service = accessory?.services.first { $0.id == target.service }
+            return ProposalEvidence(
+                claim: renameClaim(kind: "Service", resolved: service?.name, id: target.service, to: to),
+                observed: service.map {
+                    let index = $0.serviceIndex.map(String.init) ?? "?"
+                    return "Service “\($0.name)” (service_index \(index)) now named “\(to)”"
+                } ?? "Service \(target.service) not found after execution",
+                confirmed: service?.name == to
             )
 
         case .identifyAccessory(_, let accessoryId):

@@ -602,7 +602,11 @@ public enum NilesAgentSurface {
                 ]),
                 "service": .object([
                     "type": .string("string"),
-                    "description": .string("Optional service name or type; defaults to the accessory's primary service."),
+                    "description": .string("Optional service name, type, or id; defaults to the accessory's primary service. Pass this OR serviceIndex, never both."),
+                ]),
+                "serviceIndex": .object([
+                    "type": .string("integer"),
+                    "description": .string("Optional 1-based ServiceLabelIndex — which gang of a multi-gang accessory to write. Pass this OR service, never both."),
                 ]),
                 "characteristic": .object([
                     "type": .string("string"),

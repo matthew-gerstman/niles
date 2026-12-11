@@ -218,7 +218,10 @@ extension HomeManagerHomeKitService {
         EventRef(
             type: "characteristic",
             characteristicType: characteristic.characteristicType,
-            valueDescription: value.map(String.init(describing:))
+            valueDescription: value.map(String.init(describing:)),
+            accessoryId: characteristic.service?.accessory?.uniqueIdentifier.uuidString,
+            // The W2 selector read-back: which gang the event watches.
+            serviceIndex: characteristic.service.map(Self.labelIndex(of:))
         )
     }
 }

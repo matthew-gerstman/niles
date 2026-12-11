@@ -41,8 +41,14 @@ public enum WriteRequest: Sendable, Equatable {
     case assignAccessoryToRoom(accessoryId: String, roomId: String)
     case unblockAccessory(accessoryId: String)
     case removeAccessory(accessoryId: String)
+    /// Rename one service of an accessory (`HMService.updateName`) — the
+    /// W2 tool. Exactly one selector spelling (service or serviceIndex)
+    /// names the gang; the parse refuses both or neither.
+    case renameService(accessoryId: String, service: String?, serviceIndex: Int?, name: String)
     /// A direct characteristic write, staged as a device-immediate proposal.
-    case writeCharacteristic(accessoryId: String, service: String?, characteristic: String, value: HomeKitValue)
+    case writeCharacteristic(
+        accessoryId: String, service: String?, serviceIndex: Int?, characteristic: String, value: HomeKitValue
+    )
     /// Set (or re-set) a user-defined device alias (W5) — staged like any
     /// write; the proposal shows the alias and its target.
     case setAlias(accessoryId: String, serviceId: String?, alias: String)
@@ -156,10 +162,32 @@ public enum WriteRequest: Sendable, Equatable {
             return .unblockAccessory(accessoryId: try args.string("accessoryId"))
         case "remove_accessory":
             return .removeAccessory(accessoryId: try args.string("accessoryId"))
+        case "rename_service":
+            let service = try args.optionalString("service")
+            let serviceIndex = try args.optionalInt("serviceIndex")
+            guard (service == nil) != (serviceIndex == nil) else {
+                throw ProposalStoreError.invalidArguments(
+                    "rename_service takes exactly one service selector — pass “service” (id, name, or type) or “serviceIndex” (1-based ServiceLabelIndex), never both, never neither."
+                )
+            }
+            return .renameService(
+                accessoryId: try args.string("accessoryId"),
+                service: service,
+                serviceIndex: serviceIndex,
+                name: try args.string("name")
+            )
         case "write_characteristic":
+            let service = try args.optionalString("service")
+            let serviceIndex = try args.optionalInt("serviceIndex")
+            guard service == nil || serviceIndex == nil else {
+                throw ProposalStoreError.invalidArguments(
+                    "write_characteristic takes one service selector — pass “service” or “serviceIndex”, never both."
+                )
+            }
             return .writeCharacteristic(
                 accessoryId: try args.string("accessoryId"),
-                service: try args.optionalString("service"),
+                service: service,
+                serviceIndex: serviceIndex,
                 characteristic: try args.string("characteristic"),
                 value: try args.value("value")
             )
@@ -237,6 +265,38 @@ private struct Args {
             throw ProposalStoreError.invalidArguments("Argument “\(name)” must be a string.")
         }
         return string.isEmpty ? nil : string
+    }
+
+    /// An optional 1-based service index — the W2 selector spelling.
+    func optionalInt(_ name: String) throws -> Int? {
+        guard let value = raw?[name], value != .null else { return nil }
+        guard let int = value.intValue else {
+            throw ProposalStoreError.invalidArguments(
+                "Argument “\(name)” must be an integer (1-based ServiceLabelIndex)."
+            )
+        }
+        guard int >= 1 else {
+            throw ProposalStoreError.invalidArguments(
+                "Argument “\(name)” must be 1-based — index 0 does not exist in HomeKit."
+            )
+        }
+        return int
+    }
+
+    /// The same rule for an index inside a decoded action/event object.
+    private func optionalInt(_ raw: ToolArgument?, name: String) throws -> Int? {
+        guard let raw, raw != .null else { return nil }
+        guard let int = raw.intValue else {
+            throw ProposalStoreError.invalidArguments(
+                "Argument “\(name)” must be an integer (1-based ServiceLabelIndex)."
+            )
+        }
+        guard int >= 1 else {
+            throw ProposalStoreError.invalidArguments(
+                "Argument “\(name)” must be 1-based — index 0 does not exist in HomeKit."
+            )
+        }
+        return int
     }
 
     /// A HomeKit value argument — a number, string, or boolean.
@@ -460,12 +520,21 @@ private struct Args {
             throw ProposalStoreError.invalidArguments(prefix + "characteristic is required (string).")
         }
         let service = object["service"]?.stringValue
+        let serviceIndex = try optionalInt(
+            object["serviceIndex"], name: "\(name).serviceIndex"
+        )
+        guard service == nil || serviceIndex == nil else {
+            throw ProposalStoreError.invalidArguments(
+                prefix + "pass one service selector — “service” or “serviceIndex”, never both."
+            )
+        }
         guard let value = Self.homeKitValue(object["value"]) else {
             throw ProposalStoreError.invalidArguments(prefix + "value must be a number, string, or boolean.")
         }
         return SceneActionSpec(
             accessoryId: accessoryId,
             service: service,
+            serviceIndex: serviceIndex,
             characteristic: characteristic,
             value: value
         )

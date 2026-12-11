@@ -319,6 +319,12 @@ extension ProposalPlanner {
     /// one retry. When an accessory exposes no characteristic data the
     /// support check degrades to permissive and the returned card note says
     /// so; a rejection here always precedes a human seeing a card.
+    ///
+    /// W2 selector rule: a `serviceIndex` spelling resolves to exactly one
+    /// index-addressable service or the action is refused naming the
+    /// candidates; a `service` spelling must match at least one service;
+    /// no selector on an ambiguous accessory keeps the first-match target
+    /// but emits a warning naming every candidate (the card carries it).
     static func validate(
         accessories actions: [SceneActionSpec], home: HomeGraph.Home
     ) throws -> [ProposalCardLine] {
@@ -329,6 +335,68 @@ extension ProposalPlanner {
                 let error = PlannerError.unknownAccessory(id: action.accessoryId, home: home.name)
                 failures.append("Action \(index + 1): \(error.message)")
                 continue
+            }
+            // W2 selector enforcement (the same rule the executor's
+            // resolution runs): a selector spelling that resolves to
+            // nothing, or to several services, refuses here with the
+            // candidate list; no selector on an ambiguous accessory warns.
+            let candidates = ServiceSelectorRule.candidates(from: accessory)
+            if let serviceIndex = action.serviceIndex {
+                let matches = candidates.filter { $0.serviceIndex == serviceIndex }
+                switch matches.count {
+                case 1 where matches[0].carries(action.characteristic):
+                    break
+                case 1:
+                    failures.append(
+                        "Action \(index + 1): Service at service_index \(serviceIndex) on “\(accessory.name)” does not support \(action.characteristic)."
+                    )
+                    continue
+                case 0:
+                    let error = PlannerError.unknownServiceOnAccessory(
+                        accessory: accessory.name, service: "service_index \(serviceIndex)"
+                    )
+                    failures.append("Action \(index + 1): \(error.message)")
+                    continue
+                default:
+                    failures.append(
+                        "Action \(index + 1): service_index \(serviceIndex) matches \(matches.count) services on “\(accessory.name)” — "
+                            + "the accessory's own labeling is ambiguous. Candidates: "
+                            + matches.map(\.label).joined(separator: ", ") + "."
+                    )
+                    continue
+                }
+            }
+            if let wanted = action.service {
+                let matching = candidates.filter { $0.matches(wanted) }
+                if matching.isEmpty {
+                    let error = PlannerError.unknownServiceOnAccessory(
+                        accessory: accessory.name, service: wanted
+                    )
+                    failures.append("Action \(index + 1): \(error.message)")
+                    continue
+                }
+                let carrying = matching.filter { $0.carries(action.characteristic) }
+                if carrying.count > 1 {
+                    failures.append(
+                        "Action \(index + 1): Service “\(wanted)” matches \(carrying.count) services on “\(accessory.name)” "
+                            + "carrying \(action.characteristic) — pass serviceIndex instead. Candidates: "
+                            + carrying.map(\.label).joined(separator: ", ") + "."
+                    )
+                    continue
+                }
+            } else if action.serviceIndex == nil {
+                // No selector at all: the first carrier is targeted (current
+                // behavior kept), but every candidate is named so the card
+                // can warn about the collapse risk.
+                let carrying = candidates.filter { $0.carries(action.characteristic) }
+                if carrying.count > 1 {
+                    notes.append(ProposalCardLine(
+                        .note,
+                        "⚠ Action \(index + 1): \(action.characteristic) on “\(accessory.name)” matches \(carrying.count) services — "
+                            + "the first is targeted. Pass serviceIndex to pick a gang. Candidates: "
+                            + carrying.map(\.label).joined(separator: ", ") + "."
+                    ))
+                }
             }
             switch capability(characteristic: action.characteristic, service: action.service, in: accessory) {
             case .supported:
@@ -373,7 +441,10 @@ extension ProposalPlanner {
     static func describe(action: HomeGraph.SceneAction, home: HomeGraph.Home) -> String {
         let accessory = action.accessoryName ?? action.accessoryId ?? "unknown accessory"
         let label = action.characteristicName ?? action.characteristic
-        return "\(accessory): \(label) → \(action.valueDescription)"
+        // The W2 selector read-back: when the action's gang is known, name
+        // it — identical service names must not read as one service.
+        let service = action.serviceIndex.map { " (service_index \($0))" } ?? ""
+        return "\(accessory)\(service): \(label) → \(action.valueDescription)"
     }
 
     static func accessory(id: String, in home: HomeGraph.Home) -> HomeGraph.Accessory? {

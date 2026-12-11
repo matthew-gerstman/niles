@@ -135,9 +135,15 @@ public enum ProposalPlanner {
             return try unblockAccessory(accessoryId: accessoryId, graph: graph)
         case .removeAccessory(let accessoryId):
             return try removeAccessory(accessoryId: accessoryId, graph: graph)
-        case .writeCharacteristic(let accessoryId, let service, let characteristic, let value):
+        case .renameService(let accessoryId, let service, let serviceIndex, let name):
+            return try renameService(
+                accessoryId: accessoryId, service: service, serviceIndex: serviceIndex,
+                name: name, graph: graph
+            )
+        case .writeCharacteristic(let accessoryId, let service, let serviceIndex, let characteristic, let value):
             return try writeCharacteristic(
-                accessoryId: accessoryId, service: service, characteristic: characteristic,
+                accessoryId: accessoryId, service: service, serviceIndex: serviceIndex,
+                characteristic: characteristic,
                 value: value, graph: graph
             )
         case .setAlias(let accessoryId, let serviceId, let alias):

@@ -40,8 +40,12 @@ extension ProposalPlanner {
         let capabilityNotes = try validate(accessories: actions, home: home)
 
         let currentKeys = scene.actions.map(SceneActionKey.init(action:))
-        let targetKeys = actions.map(SceneActionKey.init(spec:))
-        let additions = actions.filter { spec in !currentKeys.contains(SceneActionKey(spec: spec)) }
+        // Specs resolve their selector spelling to the graph's service id
+        // before diffing — a restated action (same gang, same value) is a
+        // no-op, not a remove-plus-add that would move the write between
+        // gangs of a multi-gang accessory.
+        let targetKeys = actions.map { SceneActionKey(spec: $0, resolvingIn: home) }
+        let additions = actions.filter { spec in !currentKeys.contains(SceneActionKey(spec: spec, resolvingIn: home)) }
         let removals = scene.actions.filter { action in !targetKeys.contains(SceneActionKey(action: action)) }
         if additions.isEmpty && removals.isEmpty {
             throw PlannerError.noChange("scene “\(scene.name)” already has exactly these actions.")

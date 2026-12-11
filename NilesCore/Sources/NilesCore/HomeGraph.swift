@@ -162,18 +162,40 @@ public struct HomeGraph: Codable, Sendable, Equatable {
         public var name: String
         /// HomeKit service type UUID (e.g. 0x0043, lightbulb); nil when unset.
         public var serviceType: String?
+        /// The service's Label Index characteristic value (1-based) — the
+        /// W2 selector convention's `service_index`. Nil when the service
+        /// exposes no Label Index (most single-service accessories) or the
+        /// read could not take one.
+        public var serviceIndex: Int?
         public var characteristics: [CharacteristicRef]
 
         public init(
             id: String,
             name: String,
             serviceType: String? = nil,
+            serviceIndex: Int? = nil,
             characteristics: [CharacteristicRef] = []
         ) {
             self.id = id
             self.name = name
             self.serviceType = serviceType
+            self.serviceIndex = serviceIndex
             self.characteristics = characteristics
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case id, name, serviceType, serviceIndex, characteristics
+        }
+
+        /// Graphs captured before the selector fields existed must still
+        /// decode; the index defaults to nil (not index-addressable).
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            id = try container.decode(String.self, forKey: .id)
+            name = try container.decode(String.self, forKey: .name)
+            serviceType = try container.decodeIfPresent(String.self, forKey: .serviceType)
+            serviceIndex = try container.decodeIfPresent(Int.self, forKey: .serviceIndex)
+            characteristics = try container.decode([CharacteristicRef].self, forKey: .characteristics)
         }
     }
 
@@ -293,6 +315,12 @@ public struct HomeGraph: Codable, Sendable, Equatable {
         public var accessoryId: String?
         public var accessoryName: String?
         public var service: String?
+        /// The targeted service's id and Label Index — the W2 selector
+        /// read-back: with these on every action row, a scene JSON
+        /// round-trip re-addresses the same gang instead of collapsing a
+        /// multi-gang accessory to whichever service matched first.
+        public var serviceId: String?
+        public var serviceIndex: Int?
         public var characteristic: String
         public var characteristicName: String?
         /// The target value rendered as a string; HomeKit values are untyped.
@@ -302,6 +330,8 @@ public struct HomeGraph: Codable, Sendable, Equatable {
             accessoryId: String?,
             accessoryName: String?,
             service: String?,
+            serviceId: String? = nil,
+            serviceIndex: Int? = nil,
             characteristic: String,
             characteristicName: String?,
             valueDescription: String
@@ -309,9 +339,30 @@ public struct HomeGraph: Codable, Sendable, Equatable {
             self.accessoryId = accessoryId
             self.accessoryName = accessoryName
             self.service = service
+            self.serviceId = serviceId
+            self.serviceIndex = serviceIndex
             self.characteristic = characteristic
             self.characteristicName = characteristicName
             self.valueDescription = valueDescription
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case accessoryId, accessoryName, service, serviceId, serviceIndex,
+                characteristic, characteristicName, valueDescription
+        }
+
+        /// Graphs captured before the selector fields existed must still
+        /// decode; both default to nil (no selector information).
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            accessoryId = try container.decodeIfPresent(String.self, forKey: .accessoryId)
+            accessoryName = try container.decodeIfPresent(String.self, forKey: .accessoryName)
+            service = try container.decodeIfPresent(String.self, forKey: .service)
+            serviceId = try container.decodeIfPresent(String.self, forKey: .serviceId)
+            serviceIndex = try container.decodeIfPresent(Int.self, forKey: .serviceIndex)
+            characteristic = try container.decode(String.self, forKey: .characteristic)
+            characteristicName = try container.decodeIfPresent(String.self, forKey: .characteristicName)
+            valueDescription = try container.decode(String.self, forKey: .valueDescription)
         }
     }
 
@@ -665,6 +716,10 @@ public struct HomeGraph: Codable, Sendable, Equatable {
         /// Minutes offset from the significant time (negative = before),
         /// significant-time events only.
         public var offsetMinutes: Int?
+        /// The watched service's Label Index — the W2 selector read-back
+        /// for trigger events on multi-gang accessories. Nil when unknown
+        /// or when the service exposes no Label Index.
+        public var serviceIndex: Int?
 
         public init(
             type: String,
@@ -672,7 +727,8 @@ public struct HomeGraph: Codable, Sendable, Equatable {
             valueDescription: String?,
             accessoryId: String? = nil,
             op: String? = nil,
-            offsetMinutes: Int? = nil
+            offsetMinutes: Int? = nil,
+            serviceIndex: Int? = nil
         ) {
             self.type = type
             self.characteristicType = characteristicType
@@ -680,6 +736,7 @@ public struct HomeGraph: Codable, Sendable, Equatable {
             self.accessoryId = accessoryId
             self.op = op
             self.offsetMinutes = offsetMinutes
+            self.serviceIndex = serviceIndex
         }
     }
 }

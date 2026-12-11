@@ -77,6 +77,10 @@ struct DeviceHomeView: Equatable, Sendable {
         var id: String
         var name: String?
         var serviceType: String
+        /// The service's Label Index characteristic value (1-based) — the
+        /// W2 selector convention's `service_index`. Nil when the service
+        /// exposes no Label Index.
+        var serviceIndex: Int?
         var characteristics: [Characteristic] = []
     }
 
@@ -169,6 +173,7 @@ enum DeviceWriteStep: Equatable, Sendable {
     case assignAccessoryToRoom(homeId: String, accessoryId: String, roomId: String)
     case unblockAccessory(homeId: String, accessoryId: String)
     case removeAccessory(homeId: String, accessoryId: String)
+    case renameService(homeId: String, accessoryId: String, serviceId: String, to: String)
     case writeCharacteristic(homeId: String, action: ResolvedAction)
 }
 
@@ -412,6 +417,28 @@ enum DeviceWriteResolver {
             throw HomeKitWriteError.invalidOperation(
                 "Alias operations are Niles-local metadata and never resolve to device steps."
             )
+        case .renameService(let homeId, let target, let to):
+            let resolvedHome = try home(id: homeId, in: view)
+            let resolvedAccessory = try accessory(id: target.accessoryId, in: resolvedHome)
+            // The plan pinned the resolved service's id (the planner
+            // resolved the selector at staging); re-resolve by id here —
+            // the same re-resolution every staged reference gets.
+            guard let resolvedService = resolvedAccessory.services.first(where: { $0.id == target.service }) else {
+                throw HomeKitWriteError.objectMissing(
+                    "No service \(target.service) on “\(resolvedAccessory.name)”."
+                )
+            }
+            if let why = nameViolation(to) {
+                throw HomeKitWriteError.invalidOperation(
+                    "Service on “\(resolvedAccessory.name)” cannot be renamed to “\(to)”: \(why)."
+                )
+            }
+            return [.renameService(
+                homeId: resolvedHome.id,
+                accessoryId: resolvedAccessory.id,
+                serviceId: resolvedService.id,
+                to: to
+            )]
         case .writeCharacteristic(let homeId, let spec):
             let home = try home(id: homeId, in: view)
             let target = try resolveTarget(spec, in: home)
@@ -624,36 +651,39 @@ enum DeviceWriteResolver {
 
     // MARK: Shared resolution helpers
 
-    /// The heavy lookup: accessory -> service (by name or type, else the one
+    /// The heavy lookup: accessory -> service (by selector or the one
     /// carrying the characteristic) -> characteristic (by type or name).
+    /// The W2 selector rule runs here exactly as at staging: a selector
+    /// resolves to exactly one service carrying the characteristic or
+    /// fails listing candidates; no selector keeps first-match (never a
+    /// silent divergence between the two sites).
     private static func resolveTarget(
         _ spec: SceneActionSpec, in home: DeviceHomeView.Home
     ) throws -> (accessory: DeviceHomeView.Accessory, service: DeviceHomeView.Service, characteristic: DeviceHomeView.Characteristic) {
         let accessory = try accessory(id: spec.accessoryId, in: home)
-        if let wanted = spec.service {
-            let matching = accessory.services.filter {
-                $0.name.map { $0.caseInsensitiveCompare(wanted) == .orderedSame } == true
-                    || $0.serviceType.caseInsensitiveCompare(wanted) == .orderedSame
-            }
-            guard let matched = matching.first(
-                where: { $0.characteristics.contains { characteristicMatches($0, spec.characteristic) } }
-            ) ?? matching.first else {
-                throw HomeKitWriteError.objectMissing(
-                    "Accessory “\(accessory.name)” has no service “\(wanted)” with characteristic \(spec.characteristic)."
-                )
-            }
-            guard let characteristic = matched.characteristics.first(where: { characteristicMatches($0, spec.characteristic) }) else {
-                throw HomeKitWriteError.objectMissing(
-                    "Service “\(matched.name ?? matched.serviceType)” has no characteristic \(spec.characteristic)."
-                )
-            }
-            return (accessory, matched, characteristic)
+        let candidates = ServiceSelectorRule.candidates(from: accessory)
+        let selection = ServiceSelectorRule.select(
+            service: spec.service, serviceIndex: spec.serviceIndex,
+            characteristic: spec.characteristic, in: candidates
+        )
+        let serviceId: String
+        switch selection {
+        case .resolved(let candidate, _):
+            serviceId = candidate.id
+        case .ambiguous(let matching):
+            throw HomeKitWriteError.invalidOperation(
+                "The service selector matches \(matching.count) services on “\(accessory.name)” — "
+                    + "pass serviceIndex. Candidates: "
+                    + matching.map(\.label).joined(separator: ", ") + "."
+            )
+        case .missing(let message):
+            throw HomeKitWriteError.objectMissing(message)
+        case .unsupported(let message):
+            throw HomeKitWriteError.invalidOperation(message)
         }
-        guard let matched = accessory.services.first(
-            where: { $0.characteristics.contains { characteristicMatches($0, spec.characteristic) } }
-        ) else {
+        guard let matched = accessory.services.first(where: { $0.id == serviceId }) else {
             throw HomeKitWriteError.objectMissing(
-                "Accessory “\(accessory.name)” has no service with characteristic \(spec.characteristic)."
+                "No service \(serviceId) on “\(accessory.name)”."
             )
         }
         guard let characteristic = matched.characteristics.first(where: { characteristicMatches($0, spec.characteristic) }) else {
