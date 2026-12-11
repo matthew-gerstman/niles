@@ -154,7 +154,7 @@ extension HomeManagerHomeKitService {
         var stamped = eventRefs
         var clauses: [String] = []
         for (comparison, position) in zip(predicates, thresholdPositions) {
-            guard let op = Self.operator(for: comparison.predicateOperator),
+            guard let op = Self.operator(for: comparison.predicateOperatorType),
                 let constant = comparison.rightExpression.constantValue,
                 let characteristic = stamped[position].characteristicType
             else { return (predicate.description, eventRefs) }
@@ -168,14 +168,16 @@ extension HomeManagerHomeKitService {
 
     /// The trigger-operator vocabulary a comparison predicate's operator
     /// maps to, or nil when HomeKit used an operator Niles does not write.
+    /// Patterns are `NSPredicateOperatorType` cases; returns are
+    /// `TriggerOperator` cases.
     static func `operator`(for comparisonOperator: NSComparisonPredicate.Operator) -> TriggerOperator? {
         switch comparisonOperator {
         case .equalTo: .equal
         case .notEqualTo: .notEqual
         case .lessThan: .lessThan
-        case .lessThanOrEqual: .lessThanOrEqualTo
+        case .lessThanOrEqualTo: .lessThanOrEqual
         case .greaterThan: .greaterThan
-        case .greaterThanOrEqual: .greaterThanOrEqualTo
+        case .greaterThanOrEqualTo: .greaterThanOrEqual
         default: nil
         }
     }
