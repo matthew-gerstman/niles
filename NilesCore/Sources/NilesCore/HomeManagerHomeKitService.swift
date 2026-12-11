@@ -223,7 +223,7 @@ public actor HomeManagerHomeKitService: HomeKitService {
             accessoryName: characteristic.service?.accessory?.name,
             service: characteristic.service?.name,
             serviceId: characteristic.service?.uniqueIdentifier.uuidString,
-            serviceIndex: characteristic.service.map(Self.labelIndex(of:)),
+            serviceIndex: characteristic.service.map(Self.labelIndex(of:)) ?? nil,
             characteristic: characteristic.characteristicType,
             characteristicName: characteristic.localizedDescription,
             valueDescription: value.map(String.init(describing:)) ?? "nil"
