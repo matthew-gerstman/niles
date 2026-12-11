@@ -119,8 +119,10 @@ public enum ServiceSelectorRule {
     }
 
     /// Candidates from the device view's projection — the executor's view
-    /// at resolution time, built fresh from the live manager.
-    public static func candidates(from accessory: DeviceHomeView.Accessory) -> [ServiceCandidate] {
+    /// at resolution time, built fresh from the live manager. Internal:
+    /// `DeviceHomeView` is internal to the module, so this overload
+    /// cannot be, and no external caller needs it.
+    static func candidates(from accessory: DeviceHomeView.Accessory) -> [ServiceCandidate] {
         accessory.services.map { service in
             ServiceCandidate(
                 id: service.id,
