@@ -405,12 +405,13 @@ public enum ProposalEvidenceCollector {
         case .renameService(_, let target, let to):
             let accessory = graph.homes.flatMap(\.rooms).flatMap(\.accessories).first { $0.id == target.accessoryId }
             let service = accessory?.services.first { $0.id == target.service }
+            let targetId = target.service ?? target.accessoryId
             return ProposalEvidence(
-                claim: renameClaim(kind: "Service", resolved: service?.name, id: target.service, to: to),
+                claim: renameClaim(kind: "Service", resolved: service?.name, id: targetId, to: to),
                 observed: service.map {
                     let index = $0.serviceIndex.map(String.init) ?? "?"
                     return "Service “\($0.name)” (service_index \(index)) now named “\(to)”"
-                } ?? "Service \(target.service) not found after execution",
+                } ?? "Service \(targetId) not found after execution",
                 confirmed: service?.name == to
             )
 
