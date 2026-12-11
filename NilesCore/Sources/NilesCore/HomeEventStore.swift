@@ -198,6 +198,9 @@ public actor HomeEventStore {
 
 private extension Int {
     func clamped(to range: ClosedRange<Int>) -> Int {
-        min(max(self, range.lowerBound), range.upperBound)
+        // Swift.min/Swift.max qualified: inside an extension on Int, the
+        // unqualified names resolve to the static `Int.min`/`Int.max`
+        // members, not the free functions.
+        Swift.min(Swift.max(self, range.lowerBound), range.upperBound)
     }
 }

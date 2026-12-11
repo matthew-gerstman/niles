@@ -42,6 +42,13 @@ public actor ProposalStore {
     /// also the read surface for in-band tools, so one service is the single
     /// authority for what the graph looks like before and after approval.
     public let homeKit: any HomeKitWriting
+    /// The home event log, handed to read models that need it (the server
+    /// factory builds `get_events`' registry from it). Read-only here — the
+    /// store never stages an event, only configuration.
+    public let eventStore: HomeEventStore?
+    /// The webhook credential store — staged webhook writes save tokens
+    /// here; tokens never enter plans, proposals, or persistence.
+    private let webhookTokens: (any WebhookTokenStoring)?
     private let planWith: PlanFunction
     private let now: @Sendable () -> Date
     private let lifetime: TimeInterval
@@ -113,13 +120,17 @@ public actor ProposalStore {
         planWith: @escaping PlanFunction,
         now: @escaping @Sendable () -> Date = { Date() },
         lifetime: TimeInterval = 24 * 60 * 60,
-        persistence: ProposalStoreFile? = nil
+        persistence: ProposalStoreFile? = nil,
+        eventStore: HomeEventStore? = nil,
+        webhookTokens: (any WebhookTokenStoring)? = nil
     ) {
         self.homeKit = homeKit
         self.planWith = planWith
         self.now = now
         self.lifetime = lifetime
         self.persistence = persistence
+        self.eventStore = eventStore
+        self.webhookTokens = webhookTokens
         // Load before the first actor method can run: the disk read makes
         // no HomeKit call, and staged/decided history must be in place
         // before the server accepts a staging or decision call. The expiry

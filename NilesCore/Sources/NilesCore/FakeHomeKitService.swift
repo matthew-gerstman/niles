@@ -13,12 +13,21 @@ import Foundation
 public actor FakeHomeKitService: HomeKitWriting {
     public private(set) var graph: HomeGraph
 
+    /// The executor's webhook configurations — device-local state the fake
+    /// mirrors, so staging tests read back through the same protocol the
+    /// device executor uses.
+    private var webhookConfigs: [WebhookConfiguration] = []
+
     public init(graph: HomeGraph = HomeGraph()) {
         self.graph = graph
     }
 
     public func snapshot() async throws -> HomeGraph {
         graph
+    }
+
+    public func webhookConfigurations() async -> [WebhookConfiguration] {
+        webhookConfigs
     }
 
     public func setGraph(_ newGraph: HomeGraph) {
