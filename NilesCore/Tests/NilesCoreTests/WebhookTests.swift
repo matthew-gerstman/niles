@@ -25,20 +25,19 @@ import Testing
 
         func post(url: URL, headers: [String: String], body: Data) async throws {
             let request = Request(url: url, headers: headers, body: String(decoding: body, as: UTF8.self))
-            lock.lock()
-            let shouldFail = failNextCount > 0
-            if shouldFail { failNextCount -= 1 }
-            requests.append(request)
-            lock.unlock()
+            let shouldFail = lock.withLock {
+                let shouldFail = failNextCount > 0
+                if shouldFail { failNextCount -= 1 }
+                requests.append(request)
+                return shouldFail
+            }
             if shouldFail {
                 throw WebhookDeliveryError.endpointStatus(500)
             }
         }
 
         var allRequests: [Request] {
-            lock.lock()
-            defer { lock.unlock() }
-            return requests
+            lock.withLock { requests }
         }
     }
 
