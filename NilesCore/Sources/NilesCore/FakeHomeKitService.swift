@@ -392,6 +392,7 @@ public actor FakeHomeKitService: HomeKitWriting {
 
         case .removeWebhook(let webhookId):
             webhookConfigs.removeAll { $0.id == webhookId }
+            return nil
 
         case .setAlias(let accessoryId, let serviceId, let alias):
             // Aliases are Niles-local graph metadata, not HomeKit state —
