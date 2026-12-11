@@ -464,7 +464,7 @@ public enum ProposalEvidenceCollector {
             let saved = webhooks.first { $0.id == config.id }
             return ProposalEvidence(
                 claim: "Webhook \(config.url.absoluteString) is configured",
-                observed: saved.map { "Webhook \($0.id) delivers \(describe($0))" }
+                observed: saved.map { "Webhook \($0.id) delivers \(WebhookPlanning.describe($0))" }
                     ?? "No webhook with id \(config.id) after execution",
                 confirmed: saved != nil
             )
