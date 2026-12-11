@@ -99,16 +99,14 @@ public extension ResourceKind {
     }
 
     /// Whether the core implements the kind today. `webhook` and
-    /// `event-query` landed with W4; `alias` and `device-map` remain
-    /// declared-but-unimplemented — the W5 extension points, each becoming
-    /// one registry entry — and the core refuses them by name until then.
+    /// `event-query` landed with W4; `alias` and `device-map` landed with
+    /// W5. Every parity kind is now implemented.
     var isImplemented: Bool {
         switch self {
         case .scene, .room, .zone, .serviceGroup, .trigger, .accessory,
-            .sceneExecution, .undo, .batch, .webhook, .eventQuery:
+            .sceneExecution, .undo, .batch, .webhook, .eventQuery,
+            .alias, .deviceMap:
             true
-        case .alias, .deviceMap:
-            false
         }
     }
 }
@@ -145,6 +143,7 @@ public enum ResourceRegistry {
         CreateKind(accept: "group", resource: .serviceGroup, tool: "create_service_group"),
         CreateKind(accept: "timer", resource: .trigger, tool: "create_timer_trigger"),
         CreateKind(accept: "event", resource: .trigger, tool: "create_event_trigger"),
+        CreateKind(accept: "alias", resource: .alias, tool: "set_alias"),
         CreateKind(accept: "scene-execution", resource: .sceneExecution, tool: "execute_scene"),
         CreateKind(accept: "undo", resource: .undo, tool: "undo_proposal"),
         CreateKind(accept: "batch", resource: .batch, tool: "stage_batch"),
@@ -242,5 +241,7 @@ public enum ResourceRegistry {
         // tool over `event-query` — read tools bypass the pipeline and stay
         // out of this registry (see ResourceRegistryConsistencyTests).
         .webhook: ["create_webhook", "update_webhook", "delete_webhook"],
+        // W5: aliases are Niles-local graph metadata staged like any write.
+        .alias: ["set_alias", "update_alias", "remove_alias"],
     ]
 }

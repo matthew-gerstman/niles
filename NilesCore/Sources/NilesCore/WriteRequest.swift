@@ -43,6 +43,13 @@ public enum WriteRequest: Sendable, Equatable {
     case removeAccessory(accessoryId: String)
     /// A direct characteristic write, staged as a device-immediate proposal.
     case writeCharacteristic(accessoryId: String, service: String?, characteristic: String, value: HomeKitValue)
+    /// Set (or re-set) a user-defined device alias (W5) — staged like any
+    /// write; the proposal shows the alias and its target.
+    case setAlias(accessoryId: String, serviceId: String?, alias: String)
+    /// Re-point an existing alias's text by alias id.
+    case updateAlias(aliasId: String, alias: String)
+    /// Remove one alias by id.
+    case removeAlias(aliasId: String)
     /// The paired revert of an executed proposal, staged by the store itself
     /// (`create(.undo, proposalId)`). Planning cannot build it — the
     /// RevertPlan lives in store state — so `ProposalStore.stage` intercepts
@@ -158,6 +165,16 @@ public enum WriteRequest: Sendable, Equatable {
             )
         case "undo_proposal":
             return .undoProposal(proposalId: try args.string("proposalId"))
+        case "set_alias":
+            return .setAlias(
+                accessoryId: try args.string("accessoryId"),
+                serviceId: try args.optionalString("serviceId"),
+                alias: try args.string("alias")
+            )
+        case "update_alias":
+            return .updateAlias(aliasId: try args.string("aliasId"), alias: try args.string("alias"))
+        case "remove_alias":
+            return .removeAlias(aliasId: try args.string("aliasId"))
         default:
             throw ProposalStoreError.unknownTool(tool)
         }

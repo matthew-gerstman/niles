@@ -22,12 +22,22 @@ extension HomeManagerHomeKitService: HomeKitWriting {
     public func perform(_ operation: HomeKitOperation) async throws -> String? {
         // Webhook configuration is device-local — it never touches HomeKit
         // and needs no resolution; it saves to the local config store.
+        // Aliases are Niles-local metadata too — they apply to the alias
+        // store and never reach the device resolver or HomeKit (W5).
         switch operation {
         case .configureWebhook(let configuration):
             await webhookStore.save(configuration)
             return nil
         case .removeWebhook(let webhookId):
             await webhookStore.remove(id: webhookId)
+            return nil
+        case .setAlias(let accessoryId, let serviceId, let alias):
+            let entry = try await aliasStore.set(
+                accessoryId: accessoryId, serviceId: serviceId, alias: alias
+            )
+            return entry.id
+        case .removeAlias(let aliasId):
+            try await aliasStore.remove(aliasId: aliasId)
             return nil
         default:
             break

@@ -14,6 +14,38 @@ public struct ProposalPersistedState: Codable, Sendable, Equatable {
     /// Paired reverts captured at execution time, keyed by proposal id —
     /// what keeps Undo alive across a relaunch.
     public var revertPlans: [String: RevertPlan] = [:]
+    /// Execution details kept for executed proposals with write_unconfirmed
+    /// evidence (W5) — what a fresh read re-collects. Absent in snapshots
+    /// written before reconfirmation existed; decodes as empty.
+    public var reconfirmDetails: [String: ReconfirmDetail] = [:]
+
+    private enum CodingKeys: String, CodingKey {
+        case proposals, operations, revertPlans, reconfirmDetails
+    }
+
+    /// Snapshots written before the reconfirm details existed must still
+    /// decode — a missing key is "none", never a failed load (a failed load
+    /// would silently drop every persisted proposal).
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        proposals = try container.decode([Proposal].self, forKey: .proposals)
+        operations = try container.decode([String: [HomeKitOperation]].self, forKey: .operations)
+        revertPlans = try container.decodeIfPresent([String: RevertPlan].self, forKey: .revertPlans) ?? [:]
+        reconfirmDetails =
+            try container.decodeIfPresent([String: ReconfirmDetail].self, forKey: .reconfirmDetails) ?? [:]
+    }
+}
+
+/// The execution detail a reconfirm needs: the operations an executed
+/// proposal ran and the ids its creates returned (W5).
+public struct ReconfirmDetail: Codable, Sendable, Equatable {
+    public let operations: [HomeKitOperation]
+    public let createdIds: [String?]
+
+    public init(operations: [HomeKitOperation], createdIds: [String?]) {
+        self.operations = operations
+        self.createdIds = createdIds
+    }
 }
 
 /// The proposal store's JSON file in Application Support. The store loads at

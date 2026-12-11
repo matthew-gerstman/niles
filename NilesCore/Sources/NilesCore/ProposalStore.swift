@@ -66,6 +66,10 @@ public actor ProposalStore {
     /// proposal that can be undone. Persisted alongside the proposals, so
     /// undo survives a relaunch.
     private var revertPlans: [String: RevertPlan] = [:]
+    /// The execution detail kept for executed proposals whose evidence has
+    /// write_unconfirmed entries (W5) — what a fresh read (reconfirm) needs
+    /// to re-collect and promote. Dropped once no unconfirmed entry remains.
+    private var reconfirmDetails: [String: ReconfirmDetail] = [:]
 
     /// Write-through persistence for the store's state. Nil keeps everything
     /// in-memory — tests, previews, and the pipeline's own unit seams.
@@ -153,6 +157,7 @@ public actor ProposalStore {
             proposals = state.proposals
             operations = state.operations
             revertPlans = state.revertPlans
+            reconfirmDetails = state.reconfirmDetails
             expiredAtLoad = expired
         }
     }
@@ -502,25 +507,45 @@ public actor ProposalStore {
                     createdIds += [String?](repeating: nil, count: restoreOperations.count)
                     ranFlags += restoreFlags
                 }
-                let fresh = try await homeKit.snapshot()
-                let webhooksAfter = await homeKit.webhookConfigurations()
-                updated.evidence = ProposalEvidenceCollector.collect(
-                    operations: allOperations, createdIds: createdIds, graph: fresh,
-                    ranFlags: ranFlags, failureMessage: failureMessage, webhooks: webhooksAfter
-                )
+                let fresh = try? await homeKit.snapshot()
+                if let fresh {
+                    let webhooksAfter = await homeKit.webhookConfigurations()
+                    updated.evidence = ProposalEvidenceCollector.collect(
+                        operations: allOperations, createdIds: createdIds, graph: fresh,
+                        ranFlags: ranFlags, failureMessage: failureMessage, webhooks: webhooksAfter
+                    )
+                } else {
+                    // The write was accepted but no confirming read came
+                    // back in window — every ran entry is write_unconfirmed
+                    // (W5): never success, and the applied badge stays
+                    // blocked until a fresh read verifies it.
+                    updated.evidence = Self.unconfirmedEvidence(
+                        operations: allOperations, ranFlags: ranFlags
+                    )
+                }
                 updated.state = .executed
+                if updated.evidence.contains(where: { !$0.notRun && $0.verification == .writeUnconfirmed }) {
+                    reconfirmDetails[updated.id] = ReconfirmDetail(
+                        operations: allOperations, createdIds: createdIds
+                    )
+                }
             } catch {
                 // The HomeKit failure is recorded verbatim; evidence from
                 // whatever did apply is still read back so the human and the
                 // agent see the same story — with every unreached entry
                 // marked not-run rather than confirmed off the graph alone.
-                // If even the read-back fails, the error line stands alone —
-                // and empty evidence is itself the honest observation.
+                // If even the read-back fails, the ran entries are still
+                // never confirmed: write_unconfirmed with the story on the
+                // row. Empty evidence is itself the honest observation.
                 if let fresh = try? await homeKit.snapshot() {
                     let webhooksAfter = await homeKit.webhookConfigurations()
                     updated.evidence = ProposalEvidenceCollector.collect(
                         operations: allOperations, createdIds: createdIds, graph: fresh,
                         ranFlags: ranFlags, failureMessage: failureMessage, webhooks: webhooksAfter
+                    )
+                } else {
+                    updated.evidence = Self.unconfirmedEvidence(
+                        operations: allOperations, ranFlags: ranFlags
                     )
                 }
                 updated.error = HomeKitErrorNarrative.describe(error)
@@ -564,6 +589,84 @@ public actor ProposalStore {
     @discardableResult
     public func deny(id: String) async throws -> Proposal {
         try await decide(id: id, to: .denied) { proposal, _ in proposal }
+    }
+
+    // MARK: - Reconfirm (W5)
+
+    /// A fresh read over an executed proposal whose evidence holds
+    /// write_unconfirmed entries: re-collects against the current graph and
+    /// promotes unconfirmed → verified when the read now agrees. Promote
+    /// only — a re-read never demotes a verified entry (the home may have
+    /// legitimately moved on since). Not applicable states (staged, failed,
+    /// nothing unconfirmed, no execution detail) return the proposal
+    /// unchanged; a confirming read that still fails returns it unconfirmed.
+    ///
+    /// `get_proposal` runs this before answering, so the agent's poll IS
+    /// the fresh read the vocabulary asks for.
+    @discardableResult
+    public func reconfirm(id: String) async throws -> Proposal {
+        guard
+            var proposal = proposals.first(where: { $0.id == id }),
+            proposal.state == .executed,
+            let detail = reconfirmDetails[id],
+            proposal.evidence.contains(where: { !$0.notRun && $0.verification == .writeUnconfirmed })
+        else {
+            return try self.proposal(id: id)
+        }
+        guard let fresh = try? await homeKit.snapshot() else {
+            // Still no confirming read — the unconfirmed entries stand.
+            return proposal
+        }
+        let flags = [Bool](repeating: true, count: detail.operations.count)
+        let reCollected = ProposalEvidenceCollector.collect(
+            operations: detail.operations, createdIds: detail.createdIds, graph: fresh,
+            ranFlags: flags
+        )
+        proposal.evidence = zip(proposal.evidence, reCollected).map { old, new in
+            guard old.verification == .writeUnconfirmed, new.verification == .verified else {
+                return old
+            }
+            return ProposalEvidence(
+                claim: old.claim,
+                observed: "\(new.observed) — confirmed by a fresh read",
+                verification: .verified
+            )
+        }
+        if !proposal.evidence.contains(where: { $0.verification == .writeUnconfirmed }) {
+            reconfirmDetails[id] = nil
+        }
+        if let index = proposals.firstIndex(where: { $0.id == id }) {
+            proposals[index] = proposal
+        }
+        persistSnapshot()
+        return proposal
+    }
+
+    /// Evidence for writes HomeKit accepted but no read-back could confirm
+    /// (the post-execution snapshot failed): one unconfirmed entry per ran
+    /// operation, not-run entries preserved, and never a confirmed one.
+    private static func unconfirmedEvidence(
+        operations: [HomeKitOperation], ranFlags: [Bool]
+    ) -> [ProposalEvidence] {
+        operations.enumerated().map { index, operation in
+            guard ranFlags.count == operations.count ? ranFlags[index] : false else {
+                return ProposalEvidence(
+                    claim: Self.subjectName(of: operation, at: index),
+                    observed: "Not run — the batch aborted before this entry was ever attempted.",
+                    verification: .notRun
+                )
+            }
+            return ProposalEvidence(
+                claim: Self.subjectName(of: operation, at: index),
+                observed: "HomeKit accepted the write, but the confirming read did not come back in window — a fresh read is required before treating this as applied.",
+                verification: .writeUnconfirmed
+            )
+        }
+    }
+
+    /// A short subject for an operation no graph read could name.
+    private static func subjectName(of operation: HomeKitOperation, at index: Int) -> String {
+        "Operation \(index + 1) applied"
     }
 
     // MARK: - Undo and batch approval
@@ -786,7 +889,8 @@ public actor ProposalStore {
         persistence.persist(ProposalPersistedState(
             proposals: proposals,
             operations: operations,
-            revertPlans: revertPlans
+            revertPlans: revertPlans,
+            reconfirmDetails: reconfirmDetails
         ))
     }
 

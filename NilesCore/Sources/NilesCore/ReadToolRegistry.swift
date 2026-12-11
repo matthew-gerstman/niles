@@ -117,10 +117,14 @@ public struct ReadToolRegistry: Sendable {
                     arguments: arguments, limit: limit
                 )
             }
+            if name == "get_device_map" {
+                // One call, no pagination — compactness is the point (W5).
+                return try Self.result(Self.deviceMapView(graph))
+            }
             guard let project = Self.projections[name] else {
                 let known = Self.projections.keys.sorted().joined(separator: ", ")
                 return Self.errorResult(
-                    "Unknown tool \(name). Available read tools: search, get_details, \(known), get_rooms"
+                    "Unknown tool \(name). Available read tools: search, get_details, \(known), get_rooms, get_device_map"
                 )
             }
             return try Self.result(project(graph))
@@ -268,6 +272,14 @@ public struct ReadToolRegistry: Sendable {
             ]),
             annotations: Tool.Annotations(readOnlyHint: true)
         ),
+        Tool(
+            name: "get_device_map",
+            description:
+                "The whole home as ONE compact map (spec W5): every home → rooms (with zone membership) → accessories → services with semantic displayAs categories and channels (characteristic types and current values), plus each accessory's user-defined aliases (set with set_alias). "
+                + "The read to steer writes by: resolve what to aim at here, then stage with the write tools.",
+            inputSchema: emptyObjectSchema,
+            annotations: Tool.Annotations(readOnlyHint: true)
+        ),
     ]
 
     /// The event log's honesty line, stated in the listing and repeated on
@@ -278,6 +290,15 @@ public struct ReadToolRegistry: Sendable {
         HomeEvent.Kind.characteristicChange.rawValue,
         HomeEvent.Kind.reachability.rawValue,
         HomeEvent.Kind.sceneExecution.rawValue,
+=======
+            name: "get_device_map",
+            description:
+                "The whole home as ONE compact map (spec W5): every home → rooms (with zone membership) → accessories → services with semantic displayAs categories and channels (characteristic types and current values), plus each accessory's user-defined aliases (set with set_alias). "
+                + "The read to steer writes by: resolve what to aim at here, then stage with the write tools.",
+            inputSchema: emptyObjectSchema,
+            annotations: Tool.Annotations(readOnlyHint: true)
+        ),
+>>>>>>> 3a6b0bd (feat(w5): LLM device map, staged aliases, and three-state write verification)
     ]
 
     private static let emptyObjectSchema: Value = .object([
@@ -1519,6 +1540,15 @@ public struct ReadToolRegistry: Sendable {
     }
 
     // MARK: - Serialization
+
+    /// The `get_device_map` projection: one call, one home-shaped map.
+    private struct DeviceMapProjection: Codable, Sendable, Equatable {
+        let homes: [DeviceMap.Home]
+    }
+
+    private static func deviceMapView(_ graph: HomeGraph) -> DeviceMapProjection {
+        DeviceMapProjection(homes: DeviceMapBuilder.homes(graph))
+    }
 
     private static func result(_ projection: some Codable & Sendable) throws -> CallTool.Result {
         let data = try encoder.encode(projection)

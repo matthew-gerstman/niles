@@ -80,6 +80,9 @@ public enum ResourcePatch: Sendable, Equatable {
         homeId: String, name: String, events: [TriggerEventSpec],
         endEvents: [TriggerEventSpec], executeOnce: Bool, sceneId: String?
     )
+    /// Set (or re-set) a user-defined device alias — the staged write W5's
+    /// device map renders. The target is named in the payload.
+    case newAlias(accessoryId: String, serviceId: String?, alias: String)
     // Action resources — create-only, the target named in the payload.
     case sceneExecution(sceneId: String)
     case undo(proposalId: String)
@@ -115,6 +118,8 @@ public enum ResourceRow: Sendable, Equatable {
     case accessory(HomeGraph.Accessory)
     /// One home-event log entry — an observation or a gap marker (W4).
     case event(HomeEvent.Entry)
+    /// The W5 device map — one row per home, the whole home in one call.
+    case deviceMap(DeviceMap.Home)
 
     public var id: String {
         switch self {
@@ -125,6 +130,7 @@ public enum ResourceRow: Sendable, Equatable {
         case .trigger(let row): row.id
         case .accessory(let row): row.id
         case .event(let entry): entry.id
+        case .deviceMap(let row): row.id
         }
     }
 
@@ -139,6 +145,7 @@ public enum ResourceRow: Sendable, Equatable {
         case .trigger(let row): row.name
         case .accessory(let row): row.name
         case .event(let entry): entry.name
+        case .deviceMap(let row): row.name
         }
     }
 }
@@ -299,8 +306,13 @@ public struct CRUDCore: HomeCRUD {
 
     private static func plannedPipeline(_ kind: ResourceKind) -> String? {
         switch kind {
-        case .alias: "alias management lands with W5 (device map and aliases)"
-        case .deviceMap: "the device map lands with W5 (device map and aliases)"
+        // W4's webhook/event-query pipeline and W5's alias/device-map
+        // pipeline have both landed — nothing is a declared-but-unimplemented
+        // extension point any more.
+        case .webhook: nil
+        case .eventQuery: nil
+        case .alias: nil
+        case .deviceMap: nil
         default: nil
         }
     }
@@ -328,6 +340,8 @@ public struct CRUDCore: HomeCRUD {
             )
         case (.sceneExecution, .sceneExecution(let sceneId)):
             return .executeScene(sceneId: sceneId)
+        case (.alias, .newAlias(let accessoryId, let serviceId, let alias)):
+            return .setAlias(accessoryId: accessoryId, serviceId: serviceId, alias: alias)
         default:
             throw CRUDError.patchMismatch(kind: kind, verb: .create, patch: patch)
         }
@@ -366,6 +380,8 @@ public struct CRUDCore: HomeCRUD {
             return .renameAccessory(accessoryId: id, name: name)
         case (.accessory, .accessoryRoom(let roomId)):
             return .assignAccessoryToRoom(accessoryId: id, roomId: roomId)
+        case (.alias, .name(let alias)):
+            return .updateAlias(aliasId: id, alias: alias)
         default:
             throw CRUDError.patchMismatch(kind: kind, verb: .update, patch: patch)
         }
@@ -381,6 +397,7 @@ public struct CRUDCore: HomeCRUD {
         case .serviceGroup: return .deleteServiceGroup(groupId: id)
         case .trigger: return .deleteTrigger(triggerId: id)
         case .accessory: return .removeAccessory(accessoryId: id)
+        case .alias: return .removeAlias(aliasId: id)
         default: throw CRUDError.verbNotSupported(kind: kind, verb: .delete)
         }
     }
@@ -402,6 +419,12 @@ public struct CRUDCore: HomeCRUD {
             return homes.flatMap { home in home.serviceGroups.map(ResourceRow.serviceGroup) }
         case .trigger:
             return homes.flatMap { home in home.triggers.map(ResourceRow.trigger) }
+        case .deviceMap:
+            // One row per home — the whole home as one compact map (W5).
+            // The filter is applied to the homes first, so a homeId names
+            // the single row it returns.
+            return DeviceMapBuilder.homes(HomeGraph(homes: homes, aliases: graph.aliases))
+                .map(ResourceRow.deviceMap)
         // Action resources (scene-execution, undo, batch) have no graph rows
         // to list, and unimplemented kinds are refused before this runs.
         default:
