@@ -61,9 +61,12 @@ import Testing
         // No endCapture: the process "died" mid-capture — captureOpen is
         // persisted true, which is what the reload must recover from.
 
-        let reloaded = HomeEventStore(directory: directory)
+        let reloaded = HomeEventStore(directory: directory, now: { t0.addingTimeInterval(60) })
         // The poll's first refresh begins capture, which closes the gap the
-        // dead process left open — from its last recorded event.
+        // dead process left open — from its last recorded event. The injected
+        // clock sits after t0 because t0 itself lies in the real future: the
+        // `end > start` guard must see a gap that lasts, not one that ends
+        // before it began.
         await reloaded.beginCapture()
         let entries = await reloaded.query()
         #expect(entries.count == 2)
