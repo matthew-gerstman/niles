@@ -27,7 +27,10 @@ import Testing
                     name: "Lightbulb",
                     serviceType: "00000043-0000-1000-8000-0026BB765291",
                     characteristics: [
-                        HomeGraph.CharacteristicRef(id: "ch-1", type: "On", name: "On")
+                        HomeGraph.CharacteristicRef(id: "ch-1", type: "On", name: "On"),
+                        HomeGraph.CharacteristicRef(
+                            id: "ch-2", type: "Brightness", name: "Brightness"
+                        ),
                     ]
                 )
             ]
@@ -48,19 +51,7 @@ import Testing
                 name: "Townhouse",
                 rooms: [HomeGraph.Room(id: "room-1", name: "Office", accessories: [lamp])],
                 zones: [HomeGraph.Zone(id: "zone-1", name: "Upstairs", roomIds: ["room-1"])],
-                scenes: [scene],
-                serviceGroups: [
-                    HomeGraph.ServiceGroup(
-                        id: "group-1",
-                        name: "Desk",
-                        services: [
-                            HomeGraph.ServiceRef(
-                                id: "svc-1", name: "Lightbulb", serviceType: nil,
-                                accessoryId: "acc-1", accessoryName: "Desk Lamp"
-                            )
-                        ]
-                    )
-                ]
+                scenes: [scene]
             )
         ])
     }

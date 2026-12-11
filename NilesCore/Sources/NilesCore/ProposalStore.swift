@@ -466,6 +466,7 @@ public actor ProposalStore {
             // The link must survive the relaunch: agent-staged reverts can
             // sit in the queue far longer than the app's Undo tap ever did.
             persistSnapshot()
+            return proposals[index]
         }
         return revert
     }

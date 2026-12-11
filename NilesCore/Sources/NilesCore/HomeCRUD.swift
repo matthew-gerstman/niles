@@ -238,7 +238,7 @@ public struct CRUDCore: HomeCRUD {
     private func stage(_ request: WriteRequest) async throws -> Proposal {
         let graph = try await store.homeKit.snapshot()
         let plan = try ProposalPlanner.plan(request, graph: graph)
-        return store.stage(plan: plan)
+        return try await store.stage(plan: plan)
     }
 
     /// Refuses unimplemented kinds by name, then unsupported verbs.
@@ -251,7 +251,7 @@ public struct CRUDCore: HomeCRUD {
         }
     }
 
-    private static func plannedPipeline(for kind: ResourceKind) -> String? {
+    private static func plannedPipeline(_ kind: ResourceKind) -> String? {
         switch kind {
         case .webhook: "webhook configuration lands with W4 (event log and webhooks)"
         case .eventQuery: "the event query surface lands with W4 (event log and webhooks)"
