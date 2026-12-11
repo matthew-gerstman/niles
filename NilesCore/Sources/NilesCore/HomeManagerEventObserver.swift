@@ -12,9 +12,13 @@ import HomeKit
 /// the test fixtures never touch `HMHomeManager` — so this class stays
 /// thin: every interesting decision (dedupe, capping, gap honesty) lives in
 /// the store and diff this feeds.
-final class HomeManagerEventObserver: NSObject, HMHomeManagerDelegate, HMAccessoryDelegate {
+///
+/// Delegate callbacks arrive on HomeKit's queues, so the mutable attachment
+/// state sits behind a lock; `@unchecked Sendable` names that promise.
+final class HomeManagerEventObserver: NSObject, HMHomeManagerDelegate, HMAccessoryDelegate, @unchecked Sendable {
 
     private let store: HomeEventStore
+    private let lock = NSLock()
     private var attachedAccessories: Set<UUID> = []
     private weak var manager: HMHomeManager?
 
@@ -30,9 +34,9 @@ final class HomeManagerEventObserver: NSObject, HMHomeManagerDelegate, HMAccesso
         self.manager = manager
         manager.delegate = self
         for home in manager.homes {
-            for accessory in home.accessories where !attachedAccessories.contains(accessory.uniqueIdentifier) {
+            for accessory in home.accessories where !lock.withLock({ attachedAccessories.contains(accessory.uniqueIdentifier) }) {
                 accessory.delegate = self
-                attachedAccessories.insert(accessory.uniqueIdentifier)
+                lock.withLock { attachedAccessories.insert(accessory.uniqueIdentifier) }
             }
         }
     }
