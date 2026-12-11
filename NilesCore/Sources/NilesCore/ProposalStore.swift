@@ -261,6 +261,16 @@ public actor ProposalStore {
                 "Operation \(armIndex + 1) (set_trigger_state) is not a valid batch member — enabling or disarming an automation is always its own proposal and its own approval (the create/arm firewall). Stage it separately."
             ])
         }
+        // migrate_actions (W3): the apply rewrites several scenes and
+        // triggers as ONE proposal already — nesting it in a batch would
+        // multiply the cards its own card summarizes. The read-only
+        // planning step is refused by the planner itself (a read in a
+        // batch is a category error).
+        if let migrationIndex = operations.firstIndex(where: { $0.tool == "migrate_actions" }) {
+            throw ProposalStoreError.validationFailed([
+                "Operation \(migrationIndex + 1) (migrate_actions) is not a valid batch member — its apply is already one proposal covering every reference; the read-only plan (apply omitted) stages nothing. Call it on its own."
+            ])
+        }
         let graph: HomeGraph
         do {
             graph = try await homeKit.snapshot()

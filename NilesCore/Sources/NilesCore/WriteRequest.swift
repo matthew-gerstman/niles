@@ -64,6 +64,15 @@ public enum WriteRequest: Sendable, Equatable {
     /// arrives as a batch member, where the planner refuses it outright
     /// (an undo's conflict check must run against the live home alone).
     case undoProposal(proposalId: String)
+    /// Read-only planning step of `migrate_actions` (W3): list every scene
+    /// action and trigger event referencing the accessory. Stages nothing —
+    /// the plan rides the tool result, never the pipeline.
+    case planAccessoryMigration(accessoryId: String)
+    /// Staged apply of `migrate_actions` (W3): rewrite every reference to
+    /// the old accessory — scene actions and trigger events — to the new
+    /// one. The review card carries the full before/after list; undo
+    /// reverts the rewrite.
+    case applyAccessoryMigration(accessoryId: String, replacementId: String)
 
     public static func parse(tool: String, arguments: [String: ToolArgument]?) throws -> WriteRequest {
         let args = Args(arguments)
@@ -193,6 +202,17 @@ public enum WriteRequest: Sendable, Equatable {
             )
         case "undo_proposal":
             return .undoProposal(proposalId: try args.string("proposalId"))
+        case "migrate_actions":
+            // W3. `apply: false` (or omitted) is the read-only planning
+            // step — nothing stages; `apply: true` stages the rewrite as
+            // one proposal. One tool, two verbs, the second one staged.
+            let accessoryId = try args.string("accessoryId")
+            if try args.optionalBool("apply") ?? false {
+                return .applyAccessoryMigration(
+                    accessoryId: accessoryId, replacementId: try args.string("replacementId")
+                )
+            }
+            return .planAccessoryMigration(accessoryId: accessoryId)
         case "set_alias":
             return .setAlias(
                 accessoryId: try args.string("accessoryId"),
@@ -447,6 +467,33 @@ private struct Args {
                     prefix + "presence must be “atHome” or “away”."
                 )
             }
+        }
+        // Button press (W3): {accessoryId, press, service?|serviceIndex?} —
+        // the same selector spellings scene actions take, same
+        // both-or-neither refusal.
+        if let pressSpelling = object["press"]?.stringValue {
+            guard let press = SwitchPressKind(
+                rawValue: pressSpelling.lowercased().trimmingCharacters(in: .whitespaces)
+            ) else {
+                throw ProposalStoreError.invalidArguments(
+                    prefix + "press must be “single”, “double”, or “long”."
+                )
+            }
+            let service = object["service"]?.stringValue
+            let serviceIndex = try optionalInt(object["serviceIndex"], name: prefix + "serviceIndex")
+            guard service == nil || serviceIndex == nil else {
+                throw ProposalStoreError.invalidArguments(
+                    prefix + "pass one service selector — “service” or “serviceIndex”, never both."
+                )
+            }
+            guard let accessoryId = object["accessoryId"]?.stringValue else {
+                throw ProposalStoreError.invalidArguments(
+                    prefix + "accessoryId is required with press."
+                )
+            }
+            return .programmableSwitch(
+                accessoryId: accessoryId, service: service, serviceIndex: serviceIndex, press: press
+            )
         }
         guard let accessoryId = object["accessoryId"]?.stringValue else {
             throw ProposalStoreError.invalidArguments(

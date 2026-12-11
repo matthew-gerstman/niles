@@ -473,6 +473,17 @@ extension HomeManagerHomeKitService: HomeKitWriting {
                 ))
             case .duration(let seconds):
                 events.append(HMDurationEvent(duration: TimeInterval(seconds)))
+            case .programmableSwitch(_, _, _, let characteristicId, let press):
+                // W3: the button press is an exact-match characteristic
+                // event on programmable_switch_event — the trigger value
+                // rides the event (0 single, 1 double, 2 long), no
+                // predicate. The characteristic was pinned by id at
+                // resolution; re-resolve it like every staged reference.
+                let characteristic = try Self.characteristic(characteristicId, in: home)
+                events.append(HMCharacteristicEvent<NSNumber>(
+                    characteristic: characteristic,
+                    triggerValue: NSNumber(value: press.eventValue)
+                ))
             case .presence(let atHome):
                 let presence = HMPresenceEvent(
                     presenceEventType: atHome ? .atHome : .notAtHome,

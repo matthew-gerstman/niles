@@ -655,6 +655,8 @@ public struct HomeGraph: Codable, Sendable, Equatable {
                         // W1 event kinds: sunrise/sunset boundaries and
                         // duration (auto-revert) end events.
                         TriggerEventSpec.significantTimeKind, TriggerEventSpec.durationKind,
+                        // W3: stateful programmable-switch presses.
+                        TriggerEventSpec.programmableSwitchKind,
                     ]
                     let all = events + (endEvents ?? [])
                     guard all.allSatisfy({ knownKinds.contains($0.type) }) else { return false }
