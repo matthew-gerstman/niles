@@ -9,11 +9,21 @@ import NilesCore
 struct DeviceHomeKitService: HomeKitWriting {
     private let reader = HomeManagerHomeKitService()
 
+    init() {}
+
+    init(webhookStore: WebhookConfigStore) {
+        reader = HomeManagerHomeKitService(webhookStore: webhookStore)
+    }
+
     func snapshot() async throws -> HomeGraph {
         try await reader.snapshot()
     }
 
     func perform(_ operation: HomeKitOperation) async throws -> String? {
         try await reader.perform(operation)
+    }
+
+    func webhookConfigurations() async -> [WebhookConfiguration] {
+        await reader.webhookConfigurations()
     }
 }

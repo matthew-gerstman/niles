@@ -24,7 +24,8 @@ public enum ProposalEvidenceCollector {
     /// appended so the abort is on the row, not only on the card's error line.
     public static func collect(
         operations: [HomeKitOperation], createdIds: [String?], graph: HomeGraph,
-        ranFlags: [Bool]? = nil, failureMessage: String? = nil
+        ranFlags: [Bool]? = nil, failureMessage: String? = nil,
+        webhooks: [WebhookConfiguration] = []
     ) -> [ProposalEvidence] {
         let ids = createdIds.count == operations.count
             ? createdIds
@@ -33,7 +34,7 @@ public enum ProposalEvidenceCollector {
         let evidence = operations.enumerated().map { batchIndex, operation in
             collect(
                 operation: operation, createdId: ids[batchIndex],
-                batch: operations, batchIndex: batchIndex, graph: graph
+                batch: operations, batchIndex: batchIndex, graph: graph, webhooks: webhooks
             )
         }
         guard let flags, let failureIndex = flags.firstIndex(of: false) else {
@@ -61,7 +62,8 @@ public enum ProposalEvidenceCollector {
 
     private static func collect(
         operation: HomeKitOperation, createdId: String?,
-        batch: [HomeKitOperation], batchIndex: Int, graph: HomeGraph
+        batch: [HomeKitOperation], batchIndex: Int, graph: HomeGraph,
+        webhooks: [WebhookConfiguration] = []
     ) -> ProposalEvidence {
         switch operation {
         case .addRoom(_, let name):
@@ -454,6 +456,26 @@ public enum ProposalEvidenceCollector {
                     "\(name) \(label) now reads \($0.valueDescription ?? "no value")"
                 } ?? "Accessory \(action.accessoryId) not found after execution",
                 confirmed: confirmed
+            )
+
+        // Webhook configuration read-back: confirmed against the executor's
+        // configuration list, not the home graph — device-local state.
+        case .configureWebhook(let config):
+            let saved = webhooks.first { $0.id == config.id }
+            return ProposalEvidence(
+                claim: "Webhook \(config.url.absoluteString) is configured",
+                observed: saved.map { "Webhook \($0.id) delivers \(describe($0))" }
+                    ?? "No webhook with id \(config.id) after execution",
+                confirmed: saved != nil
+            )
+        case .removeWebhook(let webhookId):
+            let stillPresent = webhooks.contains { $0.id == webhookId }
+            return ProposalEvidence(
+                claim: "Webhook \(webhookId) is deleted",
+                observed: stillPresent
+                    ? "Webhook \(webhookId) still configured — delete did not take effect"
+                    : "No webhook with id \(webhookId) remains",
+                confirmed: !stillPresent
             )
         }
     }

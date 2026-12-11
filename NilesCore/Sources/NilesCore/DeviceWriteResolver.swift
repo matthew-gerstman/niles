@@ -423,6 +423,12 @@ enum DeviceWriteResolver {
                     value: spec.value
                 )
             )]
+        // Webhook configuration is device-local — the executor handles it
+        // before resolution ever runs; it never resolves against a home.
+        case .configureWebhook, .removeWebhook:
+            throw HomeKitWriteError.invalidOperation(
+                "Webhook configuration is device-local and never resolves against HomeKit."
+            )
         }
     }
 

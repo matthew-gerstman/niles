@@ -161,6 +161,13 @@ public enum HomeKitOperation: Codable, Sendable, Equatable, Hashable {
     /// shape (accessory, optional service, characteristic, value) because it
     /// is the same object; resolution re-derives the live characteristic.
     case writeCharacteristic(homeId: String, action: SceneActionSpec)
+    /// Save (create or replace) one webhook configuration — device-local,
+    /// not a HomeKit mutation, but part of the approval vocabulary so the
+    /// staged-write pipeline stays the only path an approval can run. The
+    /// configuration carries no token (see `WebhookConfiguration`).
+    case configureWebhook(WebhookConfiguration)
+    /// Delete one webhook configuration (and, at the app layer, its token).
+    case removeWebhook(webhookId: String)
 }
 
 /// Read access plus the mutation vocabulary proposals execute.
@@ -180,6 +187,12 @@ public protocol HomeKitWriting: HomeKitService {
     /// changed between staging and approval so the staged reference no longer
     /// resolves. The proposal store records the failure on the proposal.
     func perform(_ operation: HomeKitOperation) async throws -> String?
+
+    /// The webhook configurations this executor holds — device-local state,
+    /// not HomeKit. Staging validates webhook updates and deletes against
+    /// this list, and the evidence read-back confirms approved configuration
+    /// writes against it.
+    func webhookConfigurations() async -> [WebhookConfiguration]
 }
 
 /// Why an executor refused or failed an operation. Executors throw this; the

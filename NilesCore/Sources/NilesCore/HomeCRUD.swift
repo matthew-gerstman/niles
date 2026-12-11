@@ -108,6 +108,8 @@ public enum ResourceRow: Sendable, Equatable {
     case serviceGroup(HomeGraph.ServiceGroup)
     case trigger(HomeGraph.Trigger)
     case accessory(HomeGraph.Accessory)
+    /// One home-event log entry — an observation or a gap marker (W4).
+    case event(HomeEvent.Entry)
 
     public var id: String {
         switch self {
@@ -117,6 +119,7 @@ public enum ResourceRow: Sendable, Equatable {
         case .serviceGroup(let row): row.id
         case .trigger(let row): row.id
         case .accessory(let row): row.id
+        case .event(let entry): entry.id
         }
     }
 
@@ -130,6 +133,7 @@ public enum ResourceRow: Sendable, Equatable {
         case .serviceGroup(let row): row.name
         case .trigger(let row): row.name
         case .accessory(let row): row.name
+        case .event(let entry): entry.name
         }
     }
 }
@@ -189,12 +193,30 @@ public struct CRUDCore: HomeCRUD {
 
     public func list(_ kind: ResourceKind, filter: ResourceFilter?) async throws -> [ResourceRow] {
         try Self.check(kind, .list)
+        // The event log is not part of the home graph — its rows come from
+        // the event store; a store-less store refuses rather than reading
+        // as an empty log (an empty log and no log are different facts).
+        if kind == .eventQuery {
+            guard let eventStore = store.eventStore else {
+                throw CRUDError.notImplemented(kind: kind, message: "no event store is wired into this instance")
+            }
+            return eventStore.query(limit: nil).map(ResourceRow.event)
+        }
         let graph = try await store.homeKit.snapshot()
         return Self.rows(kind, filter: filter, in: graph)
     }
 
     public func get(_ kind: ResourceKind, id: String) async throws -> ResourceRow {
         try Self.check(kind, .get)
+        if kind == .eventQuery {
+            guard let eventStore = store.eventStore else {
+                throw CRUDError.notImplemented(kind: kind, message: "no event store is wired into this instance")
+            }
+            guard let entry = eventStore.query(limit: nil).first(where: { $0.id == id }) else {
+                throw CRUDError.notFound(kind: kind, id: id)
+            }
+            return .event(entry)
+        }
         let graph = try await store.homeKit.snapshot()
         guard let row = Self.rows(kind, filter: nil, in: graph).first(where: { $0.id == id }) else {
             throw CRUDError.notFound(kind: kind, id: id)
@@ -214,6 +236,13 @@ public struct CRUDCore: HomeCRUD {
             return try await store.stageUndo(proposalId: proposalId)
         case (.batch, .batch(let operations)):
             return try await store.stageBatch(operations)
+        case (.webhook, .newWebhook(let url, let eventTypes, let accessoryId, let token)):
+            // Webhook configuration rides the store's webhook path — its
+            // token (if any) never reaches a plan or persisted proposal.
+            return try await store.stageWebhook(call: WebhookCall(
+                kind: .create, url: url, eventTypes: eventTypes,
+                accessoryId: accessoryId, token: token
+            ))
         default:
             return try await stage(try Self.createRequest(kind: kind, patch: patch))
         }
@@ -221,6 +250,15 @@ public struct CRUDCore: HomeCRUD {
 
     public func update(_ kind: ResourceKind, id: String, _ patch: ResourcePatch) async throws -> Proposal {
         try Self.check(kind, .update)
+        if case .webhookUpdate = patch, kind == .webhook {
+            guard case .webhookUpdate(let url, let eventTypes, let accessoryId, let token) = patch else {
+                fatalError("unreachable")
+            }
+            return try await store.stageWebhook(call: WebhookCall(
+                kind: .update, url: url, eventTypes: eventTypes,
+                accessoryId: accessoryId, token: token, webhookId: id
+            ))
+        }
         return try await stage(Self.updateRequest(kind: kind, id: id, patch: patch))
     }
 
@@ -228,6 +266,9 @@ public struct CRUDCore: HomeCRUD {
         _ kind: ResourceKind, id: String, deleteLinkedTriggers: Bool
     ) async throws -> Proposal {
         try Self.check(kind, .delete)
+        if kind == .webhook {
+            return try await store.stageWebhook(call: WebhookCall(kind: .delete, webhookId: id))
+        }
         return try await stage(Self.deleteRequest(kind: kind, id: id, deleteLinkedTriggers: deleteLinkedTriggers))
     }
 
@@ -253,8 +294,6 @@ public struct CRUDCore: HomeCRUD {
 
     private static func plannedPipeline(_ kind: ResourceKind) -> String? {
         switch kind {
-        case .webhook: "webhook configuration lands with W4 (event log and webhooks)"
-        case .eventQuery: "the event query surface lands with W4 (event log and webhooks)"
         case .alias: "alias management lands with W5 (device map and aliases)"
         case .deviceMap: "the device map lands with W5 (device map and aliases)"
         default: nil

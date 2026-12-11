@@ -4,6 +4,10 @@ import Foundation
 public struct ProposalObjectRef: Codable, Sendable, Equatable, Hashable {
     public enum Kind: String, Codable, Sendable {
         case room, zone, scene, serviceGroup, accessory, trigger
+        /// Device-local webhook configuration — not a HomeKit object; the
+        /// revalidation "still exists" check skips it (existence was already
+        /// validated at stage time against the executor's config list).
+        case webhook
     }
 
     public let kind: Kind

@@ -237,5 +237,10 @@ public enum ResourceRegistry {
         .sceneExecution: ["execute_scene"],
         .undo: ["create"],
         .batch: ["stage_batch"],
+        // W4: webhook configuration stages through the store's webhook path
+        // (its token argument never reaches a plan). `get_events` is a READ
+        // tool over `event-query` — read tools bypass the pipeline and stay
+        // out of this registry (see ResourceRegistryConsistencyTests).
+        .webhook: ["create_webhook", "update_webhook", "delete_webhook"],
     ]
 }

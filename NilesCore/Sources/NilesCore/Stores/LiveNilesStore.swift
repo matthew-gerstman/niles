@@ -32,6 +32,10 @@ public final class LiveNilesStore {
     public let queue: LiveQueueStore
     public let homeGraph: LiveHomeGraphStore
     public let pairing: LivePairingStore
+    /// The home event log and its webhook dispatcher (W4). Nil in tests and
+    /// previews that do not capture events.
+    public let events: HomeEventStore?
+    public let webhooks: WebhookDispatcher?
 
     // MARK: - Engine
 
@@ -251,10 +255,32 @@ public final class LiveNilesStore {
             if let first = graph.homes.first {
                 dashboard.applyHomeName(first.name)
             }
+            // Event capture: diff the fresh graph against the previous
+            // poll's, record what the house did, and hand the events to
+            // the webhook dispatcher. The first refresh seeds the baseline
+            // — a launch observes nothing retrospectively.
+            if let events {
+                let observed = HomeEventDiff.events(between: lastGraph, and: graph, at: Date())
+                lastGraph = graph
+                for event in observed {
+                    await events.record(event)
+                    await webhooks?.deliver(event)
+                }
+            }
+            // The queue screen surfaces the webhook circuit breaker's state
+            // (armed, or tripped with the reason and a manual reset).
+            if let webhooks {
+                await queue.applyBreakerState(await webhooks.breakerState)
+            } else {
+                queue.applyBreakerState(nil)
+            }
         } catch {
             logger.error("Home graph read failed, keeping previous sections: \(String(describing: error))")
         }
     }
+
+    /// The previous poll's graph — the diff baseline for event capture.
+    private var lastGraph: HomeGraph?
 
     // MARK: - Shared poll bookkeeping (read by the focused stores)
 

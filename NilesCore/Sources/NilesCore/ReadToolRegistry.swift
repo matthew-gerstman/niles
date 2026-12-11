@@ -28,9 +28,13 @@ import MCP
 /// names to `call(name:arguments:)`.
 public struct ReadToolRegistry: Sendable {
     public let service: any HomeKitService
+    /// The home event log (W4) — nil where capture is not wired, in which
+    /// case `get_events` refuses by name rather than reading as an empty log.
+    private let eventStore: HomeEventStore?
 
-    public init(service: any HomeKitService) {
+    public init(service: any HomeKitService, eventStore: HomeEventStore? = nil) {
         self.service = service
+        self.eventStore = eventStore
     }
 
     /// The read tools, in listing order.
@@ -59,6 +63,11 @@ public struct ReadToolRegistry: Sendable {
     /// agent sees the failure in-band.
     public func call(name: String, arguments: [String: Value]? = nil) async -> CallTool.Result {
         do {
+            if name == "get_events" {
+                // The event log does not read the home graph — answer
+                // before the snapshot call.
+                return try await Self.events(arguments: arguments, eventStore: eventStore)
+            }
             let graph = try await service.snapshot()
             if name == "search" {
                 guard let query = arguments?["query"]?.stringValue, !query.isEmpty else {
@@ -231,6 +240,43 @@ public struct ReadToolRegistry: Sendable {
             inputSchema: emptyObjectSchema,
             annotations: Tool.Annotations(readOnlyHint: true)
         ),
+        Tool(
+            name: "get_events",
+            description: Self.getEventsDescription,
+            inputSchema: .object([
+                "type": .string("object"),
+                "properties": .object([
+                    "accessoryId": .object([
+                        "type": .string("string"),
+                        "description": .string("Only events for this accessory (from search or get_details)."),
+                    ]),
+                    "type": .object([
+                        "type": .string("string"),
+                        "enum": .array(Self.eventTypeValues.map { .string($0) }),
+                        "description": .string("Only events of this kind."),
+                    ]),
+                    "since": .object([
+                        "type": .string("string"),
+                        "description": .string("Only events at or after this instant (ISO-8601, e.g. 2026-12-11T07:30:00Z)."),
+                    ]),
+                    "limit": .object([
+                        "type": .string("integer"),
+                        "description": .string("Maximum entries returned (default \(HomeEventStore.defaultQueryLimit))."),
+                    ]),
+                ]),
+            ]),
+            annotations: Tool.Annotations(readOnlyHint: true)
+        ),
+    ]
+
+    /// The event log's honesty line, stated in the listing and repeated on
+    /// every result: capture is foreground-only, and gaps say so.
+    static let getEventsDescription =
+        "Read the home event log — what the HOUSE did (not proposals): characteristic changes, accessory reachability flips, and scene executions, newest first, with timestamps. Filter by accessoryId, type, and since. Capture is FOREGROUND-ONLY: events are recorded only while Niles is open and in the foreground, so periods without capture appear as explicit \"gap\" entries in the log — a gap means unobserved time, never a quiet home. Webhook configuration (where these events can be delivered) is a staged write: create_webhook."
+    static let eventTypeValues = [
+        HomeEvent.Kind.characteristicChange.rawValue,
+        HomeEvent.Kind.reachability.rawValue,
+        HomeEvent.Kind.sceneExecution.rawValue,
     ]
 
     private static let emptyObjectSchema: Value = .object([
@@ -651,13 +697,7 @@ public struct ReadToolRegistry: Sendable {
                                 serviceCount: accessory.services.count,
                                 services: slice
                             )
-                        )
-                    )
-                }
-            }
-            if let zone = home.zones.first(where: { $0.id == id }), kind == .zone {
-                let roomIds = Set(zone.roomIds)
-                return Self.pagedResult(
+    agedResult(
                     plainUnits(home.rooms.filter { roomIds.contains($0.id) }
                         .map { RoomRef(id: $0.id, name: $0.name) }),
                     arguments: arguments,
@@ -776,6 +816,93 @@ public struct ReadToolRegistry: Sendable {
         guard let value = arguments?["limit"] else { return Self.defaultPageLimit }
         guard let parsed = value.intValue, parsed >= 1 else { return nil }
         return parsed
+    }
+
+    // MARK: - get_events (W4)
+
+    struct EventsView: Codable, Sendable {
+        struct Entry: Codable, Sendable {
+            /// "event" or "gap" — a gap marks unobserved time (capture is
+            /// foreground-only), never a quiet home.
+            let type: String
+            let id: String
+            let at: String
+            /// Events only.
+            var kind: String?
+            var accessoryId: String?
+            var accessoryName: String?
+            var characteristic: String?
+            var value: String?
+            var detail: String?
+            /// Gaps only: the span and why it has no capture.
+            var gapUntil: String?
+            var gapReason: String?
+        }
+        /// The honesty line, on every result.
+        let capture: String
+        let entries: [Entry]
+    }
+
+    private static func events(
+        arguments: [String: Value]?, eventStore: HomeEventStore?
+    ) async -> CallTool.Result {
+        guard let eventStore else {
+            return errorResult(
+                "Event capture is not wired into this instance — there is no event log to read."
+            )
+        }
+        var kind: HomeEvent.Kind?
+        if let raw = arguments?["type"]?.stringValue {
+            guard let parsed = HomeEvent.Kind(rawValue: raw) else {
+                return errorResult(
+                    "Invalid arguments: type must be one of \(eventTypeValues.joined(separator: ", "))."
+                )
+            }
+            kind = parsed
+        }
+        var since: Date?
+        if let raw = arguments?["since"]?.stringValue {
+            guard let parsed = ISOTimestamps.parse(raw) else {
+                return errorResult(
+                    "Invalid arguments: since must be ISO-8601, e.g. 2026-12-11T07:30:00Z."
+                )
+            }
+            since = parsed
+        }
+        guard let limit = pageLimit(arguments) else {
+            return errorResult("Invalid arguments: limit must be a positive integer.")
+        }
+        let queried = await eventStore.query(
+            accessoryId: arguments?["accessoryId"]?.stringValue,
+            kind: kind,
+            since: since,
+            limit: limit
+        )
+        let view = EventsView(
+            capture: "Foreground-only: periods without capture appear as \"gap\" entries — unobserved time, not a quiet home.",
+            entries: queried.map { entry in
+                switch entry {
+                case .event(let event):
+                    EventsView.Entry(
+                        type: "event", id: event.id, at: ISOTimestamps.render(event.at),
+                        kind: event.kind.rawValue,
+                        accessoryId: event.accessoryId, accessoryName: event.accessoryName,
+                        characteristic: event.characteristic, value: event.valueDescription,
+                        detail: event.detail
+                    )
+                case .gap(let gap):
+                    EventsView.Entry(
+                        type: "gap", id: gap.id, at: ISOTimestamps.render(gap.from),
+                        gapUntil: ISOTimestamps.render(gap.to), gapReason: HomeEventGap.reason
+                    )
+                }
+            }
+        )
+        do {
+            return try result(view)
+        } catch {
+            return errorResult("Failed to render the event log: \(error)")
+        }
     }
 
     /// Validates a caller cursor against the read being served. A cursor
@@ -1426,6 +1553,12 @@ private extension HomeGraph.Accessory {
 
 private extension HomeGraph.AccessoryService {
     func withCharacteristics(_ characteristics: [HomeGraph.CharacteristicRef]) -> HomeGraph.AccessoryService {
+        HomeGraph.AccessoryService(
+            id: id, name: name, serviceType: serviceType, characteristics: characteristics
+        )
+    }
+}
+teristics(_ characteristics: [HomeGraph.CharacteristicRef]) -> HomeGraph.AccessoryService {
         HomeGraph.AccessoryService(
             id: id, name: name, serviceType: serviceType, characteristics: characteristics
         )

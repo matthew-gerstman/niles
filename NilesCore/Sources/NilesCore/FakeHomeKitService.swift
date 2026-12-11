@@ -372,6 +372,18 @@ public actor FakeHomeKitService: HomeKitWriting {
             // written value, which the evidence read-back confirms.
             graph.homes[h].rooms[r].accessories[a].services[s].characteristics[c].valueDescription = spec.value.rendered
             return nil
+
+        case .configureWebhook(let configuration):
+            // Device-local, not HomeKit: the fake mirrors the executor's
+            // upsert so staging tests read configurations back through the
+            // same protocol the device uses.
+            webhookConfigs.removeAll { $0.id == configuration.id }
+            webhookConfigs.append(configuration)
+            return nil
+
+        case .removeWebhook(let webhookId):
+            webhookConfigs.removeAll { $0.id == webhookId }
+            return nil
         }
     }
 

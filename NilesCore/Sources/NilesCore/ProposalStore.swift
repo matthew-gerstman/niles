@@ -81,6 +81,13 @@ public actor ProposalStore {
     private var isDeciding = false
     private var decisionWaiters: [CheckedContinuation<Void, Never>] = []
 
+    /// Approved webhook deletions whose Keychain token still needs removing
+    /// (proposalId -> token key). In-memory by intent: an orphaned Keychain
+    /// entry for a deleted webhook is inert — nothing reads it — while a
+    /// new field on the persisted state would break decoding of files the
+    /// previous release wrote.
+    private var webhookTokenDeletions: [String: String] = [:]
+
     /// Enters the decision critical section, waiting fairly behind any
     /// decision already running. Ownership passes at resume: the waiter
     /// returns with `isDeciding` still true, so no third decision can
@@ -144,6 +151,12 @@ public actor ProposalStore {
     /// Plans and stores one proposal for a write-tool call. Invalid requests
     /// throw before a proposal exists — the human never sees them.
     public func stage(tool: String, arguments: [String: ToolArgument]?) async throws -> Proposal {
+        // Webhook configuration is its own staged resource (W4): routed
+        // here before planning because its token argument must be saved to
+        // the credential store and NEVER reach a plan, a card, or disk.
+        if let call = try WebhookPlanning.parseCall(tool: tool, arguments: arguments) {
+            return try await stageWebhook(call: call)
+        }
         // Undo is a resource (create(.undo, proposalId)) whose plan is the
         // executed proposal's stored RevertPlan — the pure planner cannot
         // build it, so the store routes it here before the generic path. A
@@ -252,6 +265,121 @@ public actor ProposalStore {
             throw ProposalStoreError.validationFailed(failures)
         }
         return stage(plan: Self.merge(plans))
+    }
+
+    // MARK: - Webhook configuration (W4)
+
+    /// Stages a webhook configuration write. Routed before the generic
+    /// planning path because the token argument — if any — must be saved to
+    /// the credential store and must NEVER reach a plan, a card, or disk:
+    /// the review card shows the token's presence, never its value.
+    ///
+    /// The token is keyed by endpoint, so a retry that stacks a duplicate
+    /// card (webhook plans carry a fresh id each time, so dedupe cannot
+    /// match them) re-saves the same secret under the same key — no orphan.
+    @discardableResult
+    public func stageWebhook(call: WebhookCall) async throws -> Proposal {
+        let existing = await homeKit.webhookConfigurations()
+        let current = now()
+
+        func planned(_ body: () throws -> Plan) throws -> Proposal {
+            do {
+                return stage(plan: try body())
+            } catch let error as WebhookPlanning.PlanningError {
+                throw ProposalStoreError.invalidArguments(error.message)
+            }
+        }
+
+        switch call.kind {
+        case .create:
+            guard let urlText = call.url, !urlText.isEmpty else {
+                throw ProposalStoreError.invalidArguments("Missing required argument “url”.")
+            }
+            let endpoint = try Self.mapPlanning { try WebhookPlanning.parseURL(urlText) }
+            var tokenConfigured = false
+            if let token = call.token, !token.isEmpty {
+                try Self.requireTokenStore(webhookTokens)
+                webhookTokens!.saveToken(token, for: webhookTokenKey(for: endpoint))
+                tokenConfigured = true
+            }
+            return try planned {
+                try WebhookPlanning.planCreate(
+                    url: urlText, eventTypes: call.eventTypes ?? [],
+                    accessoryId: call.accessoryId, tokenConfigured: tokenConfigured,
+                    configId: Self.newWebhookId(), now: current
+                )
+            }
+
+        case .update:
+            guard let id = call.webhookId, !id.isEmpty else {
+                throw ProposalStoreError.invalidArguments("Missing required argument “webhookId”.")
+            }
+            // Resolve the endpoint the token keys against BEFORE planning,
+            // so the new token (if any) lands under the URL the card shows.
+            guard let currentConfig = existing.first(where: { $0.id == id }) else {
+                throw ProposalStoreError.invalidArguments(
+                    WebhookPlanning.PlanningError.unknownWebhook(id).message
+                )
+            }
+            let endpoint: URL
+            if let urlText = call.url, !urlText.isEmpty {
+                endpoint = try Self.mapPlmapPlanning { try WebhookPlanning.parseURL(urlText) }
+            } else {
+                endpoint = currentConfig.url
+            }
+            var tokenConfigured: Bool
+            if let token = call.token, !token.isEmpty {
+                try Self.requireTokenStore(webhookTokens)
+                webhookTokens!.saveToken(token, for: webhookTokenKey(for: endpoint))
+                tokenConfigured = true
+            } else {
+                tokenConfigured = webhookTokens?.token(for: webhookTokenKey(for: endpoint)) != nil
+            }
+            return try planned {
+                try WebhookPlanning.planUpdate(
+                    id: id, url: call.url, eventTypes: call.eventTypes,
+                    accessoryId: call.accessoryId, tokenConfigured: tokenConfigured,
+                    existing: existing, now: current
+                )
+            }
+
+        case .delete:
+            guard let id = call.webhookId, !id.isEmpty else {
+                throw ProposalStoreError.invalidArguments("Missing required argument “webhookId”.")
+            }
+            let proposal = try planned {
+                try WebhookPlanning.planDelete(id: id, existing: existing)
+            }
+            // On approval the executor drops the configuration; the token
+            // goes with it (see `approve`). Keyed by the endpoint being
+            // deleted — known now, at staging.
+            if let config = existing.first(where: { $0.id == id }) {
+                webhookTokenDeletions[proposal.id] = webhookTokenKey(for: config.url)
+            }
+            return proposal
+        }
+    }
+
+    private static func mapPlanning<T>(_ body: () throws -> T) throws -> T {
+        do {
+            return try body()
+        } catch let error as WebhookPlanning.PlanningError {
+            throw ProposalStoreError.invalidArguments(error.message)
+        }
+    }
+
+    private static func requireTokenStore(_ tokens: (any WebhookTokenStoring)?) throws {
+        guard tokens != nil else {
+            throw ProposalStoreError.invalidArguments(
+                "Webhook tokens cannot be stored — no credential store is wired into this instance. Stage the webhook without a token (deliveries will be unsigned)."
+            )
+        }
+    }
+
+    /// `wh_` + 8 hex characters, e.g. `wh_8f2a01b3`.
+    static func newWebhookId() -> String {
+        let hex = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        return "wh_\(hex.prefix(8))"
     }
 
     // MARK: - Reading
@@ -364,9 +492,10 @@ public actor ProposalStore {
                     ranFlags += restoreFlags
                 }
                 let fresh = try await homeKit.snapshot()
+                let webhooksAfter = await homeKit.webhookConfigurations()
                 updated.evidence = ProposalEvidenceCollector.collect(
                     operations: allOperations, createdIds: createdIds, graph: fresh,
-                    ranFlags: ranFlags, failureMessage: failureMessage
+                    ranFlags: ranFlags, failureMessage: failureMessage, webhooks: webhooksAfter
                 )
                 updated.state = .executed
             } catch {
@@ -377,9 +506,10 @@ public actor ProposalStore {
                 // If even the read-back fails, the error line stands alone —
                 // and empty evidence is itself the honest observation.
                 if let fresh = try? await homeKit.snapshot() {
+                    let webhooksAfter = await homeKit.webhookConfigurations()
                     updated.evidence = ProposalEvidenceCollector.collect(
                         operations: allOperations, createdIds: createdIds, graph: fresh,
-                        ranFlags: ranFlags, failureMessage: failureMessage
+                        ranFlags: ranFlags, failureMessage: failureMessage, webhooks: webhooksAfter
                     )
                 }
                 updated.error = HomeKitErrorNarrative.describe(error)
@@ -387,6 +517,13 @@ public actor ProposalStore {
             }
             recordedCreatedIds = createdIds
             return updated
+        }
+        // An approved webhook deletion removes its delivery token with it —
+        // the deletion ledger was set at staging (staged proposals carry no
+        // token; deleting the config without deleting the secret would
+        // leave a live credential pointing at nothing).
+        if approved.state == .executed, let tokenKey = webhookTokenDeletions.removeValue(forKey: id) {
+            webhookTokens?.deleteToken(for: tokenKey)
         }
         // Only a clean execution offers undo: a failed one applied an
         // unknown prefix of its operations, and no plan can honestly
@@ -616,6 +753,10 @@ public actor ProposalStore {
         case .serviceGroup: return home?.serviceGroups.contains { $0.id == object.id } ?? false
         case .accessory: return home?.rooms.contains { $0.accessories.contains { $0.id == object.id } } ?? false
         case .trigger: return home?.triggers.contains { $0.id == object.id } ?? false
+        // Webhooks are device-local, not graph objects: existence was
+        // validated at stage time against the executor's config list, and
+        // relaunch revalidation never flags them.
+        case .webhook: return true
         }
     }
 
@@ -641,6 +782,27 @@ public actor ProposalStore {
     /// `prop_` + 12 hex characters, e.g. `prop_8f2a01b3c4d5`.
     static func newId() -> String {
         let hex = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        return "prop_\(hex.prefix(12))"
+    }
+}
+� the in-memory store stays
+    /// authoritative for the session.
+    private func persistSnapshot() {
+        guard let persistence else { return }
+        persistence.persist(ProposalPersistedState(
+            proposals: proposals,
+            operations: operations,
+            revertPlans: revertPlans
+        ))
+    }
+
+    /// `prop_` + 12 hex characters, e.g. `prop_8f2a01b3c4d5`.
+    static func newId() -> String {
+        let hex = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        return "prop_\(hex.prefix(12))"
+    }
+}
+ased()
         return "prop_\(hex.prefix(12))"
     }
 }

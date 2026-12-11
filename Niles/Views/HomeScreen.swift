@@ -134,6 +134,11 @@ struct HomeScreen: View {
 
     private var queueSection: some View {
         Section {
+            // Webhook circuit breaker (W4): tripped delivery is surfaced
+            // here, with the manual reset — the ONLY way out of a trip.
+            if let breakerReason = queue.webhookBreakerReason {
+                webhookBreakerRow(reason: breakerReason)
+            }
             // Queue exclusivity: the row set comes from the store layer's
             // `queueProposals` gate — undecided proposals only. A proposal
             // whose decision pipeline is running (the optimistic swipe
@@ -157,6 +162,22 @@ struct HomeScreen: View {
                 .foregroundStyle(queueHighlight ? Color.primary : Color.secondary)
         }
         .id(ScrollTarget.queue)
+    }
+
+    private func webhookBreakerRow(reason: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Webhook delivery stopped", systemImage: "exclamationmark.triangle")
+                .font(.callout.weight(.semibold))
+            Text(reason)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            Button("Reset webhook delivery") {
+                queue.resetWebhookBreaker()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(.vertical, 4)
     }
 
     /// The empty state: one quiet row — never a hero card.
