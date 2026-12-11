@@ -56,6 +56,7 @@ import Testing
     @Test func persistedStoreSurvivesRelaunch() async throws {
         let directory = tempDirectory
         let first = HomeEventStore(directory: directory)
+        await first.beginCapture()
         await first.record(event(t0, value: "survives"))
         // No endCapture: the process "died" mid-capture — captureOpen is
         // persisted true, which is what the reload must recover from.

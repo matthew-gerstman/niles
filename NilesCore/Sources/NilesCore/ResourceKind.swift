@@ -148,6 +148,7 @@ public enum ResourceRegistry {
         CreateKind(accept: "scene-execution", resource: .sceneExecution, tool: "execute_scene"),
         CreateKind(accept: "undo", resource: .undo, tool: "undo_proposal"),
         CreateKind(accept: "batch", resource: .batch, tool: "stage_batch"),
+        CreateKind(accept: "webhook", resource: .webhook, tool: "create_webhook"),
     ]
 
     /// The per-type tool call a create-kind string resolves to, or nil for an
