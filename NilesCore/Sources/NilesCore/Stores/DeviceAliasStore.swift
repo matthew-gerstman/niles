@@ -95,7 +95,7 @@ public actor DeviceAliasStore {
         self.aliases = persistence?.load().aliases ?? seed
     }
 
-    public func aliases() -> [DeviceAlias] {
+    public func all() -> [DeviceAlias] {
         aliases
     }
 

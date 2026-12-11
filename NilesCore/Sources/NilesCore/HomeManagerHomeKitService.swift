@@ -87,7 +87,7 @@ public actor HomeManagerHomeKitService: HomeKitService {
         let rendered = await Self.readCharacteristicValues(in: manager.homes)
         Self.applyingValues(rendered, to: &graph)
         // The Niles-local alias layer rides every snapshot (W5).
-        graph.aliases = await aliasStore.aliases()
+        graph.aliases = await aliasStore.all()
         return graph
     }
 
