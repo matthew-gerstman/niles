@@ -143,9 +143,9 @@ public enum TriggerOperator: String, Codable, Sendable, Equatable, CaseIterable 
         case .equal: .equalTo
         case .notEqual: .notEqualTo
         case .lessThan: .lessThan
-        case .lessThanOrEqual: .lessThanOrEqual
+        case .lessThanOrEqual: .lessThanOrEqualTo
         case .greaterThan: .greaterThan
-        case .greaterThanOrEqual: .greaterThanOrEqual
+        case .greaterThanOrEqual: .greaterThanOrEqualTo
         }
     }
 

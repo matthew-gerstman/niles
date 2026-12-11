@@ -154,8 +154,8 @@ extension HomeManagerHomeKitService {
         var stamped = eventRefs
         var clauses: [String] = []
         for (comparison, position) in zip(predicates, thresholdPositions) {
-            guard let op = Self.operator(for: comparison.comparisonPredicateOperator),
-                let constant = comparison.constantValue,
+            guard let op = Self.operator(for: comparison.predicateOperator),
+                let constant = comparison.rightExpression.constantValue,
                 let characteristic = stamped[position].characteristicType
             else { return (predicate.description, eventRefs) }
             let rendered = String(describing: constant)
@@ -173,9 +173,9 @@ extension HomeManagerHomeKitService {
         case .equalTo: .equal
         case .notEqualTo: .notEqual
         case .lessThan: .lessThan
-        case .lessThanOrEqual: .lessThanOrEqual
+        case .lessThanOrEqual: .lessThanOrEqualTo
         case .greaterThan: .greaterThan
-        case .greaterThanOrEqual: .greaterThanOrEqual
+        case .greaterThanOrEqual: .greaterThanOrEqualTo
         default: nil
         }
     }
@@ -188,7 +188,7 @@ extension HomeManagerHomeKitService {
             characteristicType: characteristic.characteristicType,
             valueDescription: value.map(String.init(describing:)),
             accessoryId: nil,
-            op: op.rawValue
+            op: op?.rawValue
         )
     }
 
