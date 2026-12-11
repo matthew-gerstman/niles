@@ -346,7 +346,7 @@ import Testing
     /// proposal is byte-equal to one staged fresh with the operator omitted.
     @Test func preW1ProposalCodingStillDecodes() throws {
         let preW1JSON = """
-        {"characteristic":{"accessoryId":"sensor-1","characteristic":"current_light_level","value":{"int":30}}}
+        {"characteristic":{"accessoryId":"sensor-1","characteristic":"current_light_level","value":{"int":{"_0":30}}}}
         """
         let decoded = try JSONDecoder().decode(TriggerEventSpec.self, from: Data(preW1JSON.utf8))
         #expect(decoded == thresholdEvent.withoutOperator())
