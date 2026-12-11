@@ -570,24 +570,25 @@ public struct HomeGraph: Codable, Sendable, Equatable {
                 /// True when every part of the trigger is represented in
                 /// structured form: all events and end events are kinds the
                 /// graph reads, and the predicate is either absent
-                /// (characteristic-only triggers run unpredicated) or the
-                /// known presence form over presence events. Anything else —
-                /// an unrecognized event kind, a predicate without presence
-                /// events to explain it, a compound or foreign predicate —
-                /// makes the read incomplete.
+                /// (characteristic-only triggers run unpredicated) or fully
+                /// explained by the structured events — the known presence
+                /// form, or comparison clauses the W1 events carry. Anything
+                /// else — an unrecognized event kind, a predicate without
+                /// events to explain it, a foreign predicate — makes the
+                /// read incomplete.
                 static func isReadable(
                     events: [EventRef], endEvents: [EventRef]?, predicate: String?
                 ) -> Bool {
-                    let knownKinds: Set<String> = ["characteristic", Self.presenceKind]
+                    let knownKinds: Set<String> = [
+                        "characteristic", Self.presenceKind,
+                        // W1 event kinds: sunrise/sunset boundaries and
+                        // duration (auto-revert) end events.
+                        TriggerEventSpec.significantTimeKind, TriggerEventSpec.durationKind,
+                    ]
                     let all = events + (endEvents ?? [])
                     guard all.allSatisfy({ knownKinds.contains($0.type) }) else { return false }
-                    switch predicate {
-                    case nil:
-                        return true
-                    case .some(let description):
-                        return all.contains { $0.type == Self.presenceKind }
-                            && isKnownPresencePredicate(description)
-                    }
+                    guard let predicate else { return true }
+                    return TriggerPredicateDescription.isExplained(description: predicate, events: all)
                 }
 
                 /// True when a predicate description is the known presence
@@ -628,7 +629,8 @@ public struct HomeGraph: Codable, Sendable, Equatable {
     }
 
     public struct EventRef: Codable, Sendable, Equatable {
-        /// Which `HMEvent` kind fired this ("characteristic", ...).
+        /// Which `HMEvent` kind fired this ("characteristic", "presence",
+        /// "significantTime", "duration").
         public var type: String
         public var characteristicType: String?
         public var valueDescription: String?
@@ -636,17 +638,28 @@ public struct HomeGraph: Codable, Sendable, Equatable {
         /// destructive staging card attributes trigger events to an
         /// accessory. Nil on graphs captured before the field existed.
         public var accessoryId: String?
+        /// The comparison operator the trigger event carries, serialized as
+        /// its canonical symbol ("<", "==", ...). Nil means exact match —
+        /// the pre-W1 form every graph captured before W1 decodes as.
+        public var op: String?
+        /// Minutes offset from the significant time (negative = before),
+        /// significant-time events only.
+        public var offsetMinutes: Int?
 
         public init(
             type: String,
             characteristicType: String?,
             valueDescription: String?,
-            accessoryId: String? = nil
+            accessoryId: String? = nil,
+            op: String? = nil,
+            offsetMinutes: Int? = nil
         ) {
             self.type = type
             self.characteristicType = characteristicType
             self.valueDescription = valueDescription
             self.accessoryId = accessoryId
+            self.op = op
+            self.offsetMinutes = offsetMinutes
         }
     }
 }

@@ -655,7 +655,7 @@ public struct WriteToolRegistry: Sendable {
             "items": .object([
                 "type": .string("object"),
                 "description": .string(
-                    "Either a characteristic event {accessoryId, characteristic, value?} — value omitted means the event fires on any change — or a presence event {presence: \"atHome\" | \"away\"}."
+                    "Either a characteristic event {accessoryId, characteristic, value?, operator?} — value omitted means the event fires on any change, operator is one of ==, !=, <, <=, >, >= (omitted means ==) — a presence event {presence: \"atHome\" | \"away\"}, a significant-time event {significantTime: \"sunrise\" | \"sunset\", offsetMinutes?} (main events only), or an auto-revert {durationSeconds: N} (end events only)."
                 ),
                 "properties": .object([
                     "accessoryId": .object([
@@ -669,9 +669,27 @@ public struct WriteToolRegistry: Sendable {
                     "value": .object([
                         "description": .string("Optional threshold value: number, string, or boolean."),
                     ]),
+                    "operator": .object([
+                        "type": .string("string"),
+                        "description": .string(
+                            "Optional comparison operator: ==, !=, <, <=, >, >= (word forms eq, ne, lt, le, gt, ge accepted). Omitted means ==. Ordered operators (<, <=, >, >=) require a numeric characteristic and are refused otherwise; unknown operators are errors."
+                        ),
+                    ]),
                     "presence": .object([
                         "type": .string("string"),
                         "description": .string("\"atHome\" or \"away\" — HomeKit evaluates presence itself; Niles never requests location access."),
+                    ]),
+                    "significantTime": .object([
+                        "type": .string("string"),
+                        "description": .string("\"sunrise\" or \"sunset\" — fires at that significant time; main events only. Combines with characteristic events (conditions AND)."),
+                    ]),
+                    "offsetMinutes": .object([
+                        "type": .string("integer"),
+                        "description": .string("Optional minutes offset from the significant time; negative = before."),
+                    ]),
+                    "durationSeconds": .object([
+                        "type": .string("integer"),
+                        "description": .string("Auto-revert: fires N seconds after the trigger runs, ending the effect; end events only."),
                     ]),
                 ]),
             ]),

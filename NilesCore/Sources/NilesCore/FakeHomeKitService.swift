@@ -426,15 +426,17 @@ public actor FakeHomeKitService: HomeKitWriting {
     }
 
     /// Graph projection of a proposed event, mirroring the real adapter's
-    /// read shape (HMCharacteristicEvent / HMPresenceEvent).
+    /// read shape (HMCharacteristicEvent / HMPresenceEvent /
+    /// HMSignificantTimeEvent / HMDurationEvent).
     private static func eventRef(from spec: TriggerEventSpec) -> HomeGraph.EventRef {
         switch spec {
-        case .characteristic(let accessoryId, let characteristic, let value):
+        case .characteristic(let accessoryId, let characteristic, let value, let op):
             return HomeGraph.EventRef(
                 type: "characteristic",
                 characteristicType: characteristic,
                 valueDescription: value?.rendered,
-                accessoryId: accessoryId
+                accessoryId: accessoryId,
+                op: op.map { $0.rawValue }
             )
         case .presence(let atHome):
             return HomeGraph.EventRef(
@@ -442,26 +444,40 @@ public actor FakeHomeKitService: HomeKitWriting {
                 characteristicType: nil,
                 valueDescription: atHome ? "atHome" : "away"
             )
+        case .significantTime(let significantEvent, let offsetMinutes):
+            return HomeGraph.EventRef(
+                type: "significantTime",
+                characteristicType: nil,
+                valueDescription: significantEvent.rawValue,
+                offsetMinutes: offsetMinutes
+            )
+        case .duration(let seconds):
+            return HomeGraph.EventRef(
+                type: "duration",
+                characteristicType: nil,
+                valueDescription: String(describing: seconds)
+            )
         }
     }
 
-    /// The predicate the real adapter derives from the events: presence
-    /// events imply `predicateForEvaluatingTrigger(withPresence:)` (one
-    /// predicate, never a compound over the event list); characteristic-only
-    /// events run unpredicated. The fake records a human-readable
-    /// equivalent, so the structured read's `readable` flag behaves the
-    /// same as the device's.
+    /// The predicate the real adapter derives from the events: exact-match
+    /// characteristic events run unpredicated (their value rides the
+    /// event); explicit non-equal operators contribute comparison clauses,
+    /// ANDed — the canonical one-wire-form description
+    /// (`TriggerPredicateDescription`); presence events imply
+    /// `predicateForEvaluatingTrigger(withPresence:)` (one predicate, never
+    /// a compound over the event list). The fake records the
+    /// human-readable equivalent, so the structured read's `readable` flag
+    /// behaves the same as the device's.
     private static func predicateDescription(_ events: [TriggerEventSpec]) -> String? {
-        func isPresence(_ event: TriggerEventSpec) -> Bool {
-            if case .presence = event { return true }
-            return false
+        guard !events.contains(where: \.isPresence) else {
+            let atHome = events.contains { event in
+                if case .presence(let atHome) = event { return atHome }
+                return false
+            }
+            return "presence == \(atHome ? "atHome" : "notAtHome")"
         }
-        guard events.contains(where: isPresence) else { return nil }
-        let atHome = events.contains { event in
-            if case .presence(let atHome) = event { return atHome }
-            return false
-        }
-        return "presence == \(atHome ? "atHome" : "notAtHome")"
+        return TriggerPredicateDescription.description(for: events)
     }
 
     private func action(from spec: SceneActionSpec) -> HomeGraph.SceneAction {

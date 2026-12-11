@@ -344,6 +344,23 @@ private struct Args {
                 prefix + "must be an object with accessoryId and characteristic, or with presence."
             )
         }
+        // Duration (auto-revert) events: {durationSeconds: N} — end events
+        // only; the planner refuses a duration in `events` by name.
+        if let seconds = object["durationSeconds"]?.intValue {
+            return .duration(seconds: seconds)
+        }
+        if let significant = object["significantTime"]?.stringValue {
+            let kind = SignificantTimeEventKind(
+                rawValue: significant.lowercased().trimmingCharacters(in: .whitespaces)
+            )
+            guard let kind else {
+                throw ProposalStoreError.invalidArguments(
+                    prefix + "significantTime must be “sunrise” or “sunset”."
+                )
+            }
+            let offset = object["offsetMinutes"]?.intValue
+            return .significantTime(significantEvent: kind, offsetMinutes: offset)
+        }
         if let presence = object["presence"]?.stringValue {
             switch presence {
             case "atHome": return .presence(atHome: true)
@@ -377,7 +394,21 @@ private struct Args {
         } else {
             value = nil
         }
-        return .characteristic(accessoryId: accessoryId, characteristic: characteristic, value: value)
+        // Operator: omitted means == (every pre-W1 event round-trips);
+        // an unknown spelling — including a near-miss like "ltt" — is an
+        // error, never a fallback to equality.
+        let op: TriggerOperator?
+        if let spelling = object["operator"]?.stringValue {
+            guard let parsed = TriggerOperator(spelling: spelling) else {
+                throw ProposalStoreError.invalidArguments(
+                    prefix + "unknown operator “\(spelling)” — valid operators: ==, !=, <, <=, >, >= (or eq, ne, lt, le, gt, ge)."
+                )
+            }
+            op = parsed
+        } else {
+            op = nil
+        }
+        return .characteristic(accessoryId: accessoryId, characteristic: characteristic, value: value, op: op)
     }
 
     private static let recurrenceKeys: Set<String> = [

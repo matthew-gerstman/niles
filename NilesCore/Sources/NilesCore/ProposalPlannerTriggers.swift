@@ -55,6 +55,7 @@ extension ProposalPlanner {
         let trimmed = try requiredName(name, kind: "trigger")
         let home = try self.home(id: homeId, in: graph)
         let scene = try sceneReference(sceneId, in: home)
+        try validateEventRoles(main: events, end: endEvents)
         let capabilityNotes = try validate(events: events, home: home)
             + validate(events: endEvents, home: home)
 
@@ -113,6 +114,7 @@ extension ProposalPlanner {
             )
         }
         let currentEvents = current.events
+        try validateEventRoles(main: events, end: endEvents ?? [])
         let capabilityNotes = try validate(events: events, home: home)
             + validate(events: endEvents ?? [], home: home)
         try validateEventTriggerRecurrences(recurrences)
@@ -240,6 +242,12 @@ extension ProposalPlanner {
         ]
         if let fireDate, case .timer = trigger.detail {
             card.append(ProposalCardLine(.plain, timerLine(fireDate: fireDate, recurrence: recurrence ?? [:])))
+            // Timer triggers are edited by delete-and-recreate (fireDate is
+            // readonly) — the new trigger keeps the name, scene links, and
+            // armed state, but its identity is new.
+            card.append(ProposalCardLine(
+                .note, "⚠ Schedule edits re-create the trigger — Siri references to it re-form."
+            ))
         }
         if enabled {
             // The locked rule the card must make visible: this is the arm

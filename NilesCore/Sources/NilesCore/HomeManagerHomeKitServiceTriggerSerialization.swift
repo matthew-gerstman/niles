@@ -22,12 +22,23 @@ extension HomeManagerHomeKitService {
         }
         if let eventTrigger = trigger as? HMEventTrigger {
             let endEvents = eventTrigger.endEvents
+            let refs = eventTrigger.events.map(Self.eventRef(from:))
+            // Threshold predicates: decompose HomeKit's comparison
+            // predicate into the canonical clauses Niles writes, paired
+            // with the any-change characteristic events that carry them.
+            // A predicate that decomposes cleanly serializes as the
+            // canonical description (readable); anything else keeps the
+            // raw description as evidence (readable == false) — never a
+            // guess that the parts are covered.
+            let (description, eventRefs) = Self.readableThresholdDescription(
+                predicate: eventTrigger.predicate, eventRefs: refs
+            )
             return .event(
                 Trigger.Detail.EventDetail.reading(
-                    events: eventTrigger.events.map(Self.eventRef(from:)),
+                    events: eventRefs,
                     endEvents: endEvents.isEmpty ? nil : endEvents.map(Self.eventRef(from:)),
                     executeOnce: eventTrigger.executeOnce,
-                    predicate: eventTrigger.predicate?.description
+                    predicate: description
                 )
             )
         }
@@ -64,6 +75,26 @@ extension HomeManagerHomeKitService {
                 valueDescription: Self.presenceEventTypeDescription(presenceEvent.presenceEventType)
             )
         }
+        // Significant-time events (sunrise/sunset with an offset).
+        if let significant = event as? HMSignificantTimeEvent {
+            return EventRef(
+                type: "significantTime",
+                characteristicType: nil,
+                valueDescription: Self.significantEventDescription(significant.significantEvent),
+                accessoryId: nil,
+                op: nil,
+                offsetMinutes: significant.offset?.minute
+            )
+        }
+        // Duration events (auto-revert end events).
+        if let duration = event as? HMDurationEvent {
+            return EventRef(
+                type: "duration",
+                characteristicType: nil,
+                valueDescription: String(describing: Int(duration.duration)),
+                accessoryId: nil
+            )
+        }
         // `HMCharacteristicEvent` is generic over its target value type and
         // has no public non-generic base, so match the concrete
         // specializations HomeKit actually produces.
@@ -83,6 +114,84 @@ extension HomeManagerHomeKitService {
         )
     }
 
+    /// Threshold-predicate read-back (W1): decomposes the comparison
+    /// predicate into canonical clauses and stamps each contributing
+    /// any-change characteristic event with its operator, so the structured
+    /// read round-trips a Niles-written threshold trigger. A predicate that
+    /// does not decompose cleanly (foreign, non-comparison, clause/event
+    /// shape mismatch) keeps the raw description as evidence — never a
+    /// guess that the parts are covered.
+    ///
+    /// Exact-match events (nil predicate, values on the events) pass
+    /// through untouched, so pre-W1 reads are byte-identical.
+    static func readableThresholdDescription(
+        predicate: NSPredicate?, eventRefs: [EventRef]
+    ) -> (String?, [EventRef]) {
+        guard let predicate else { return (nil, eventRefs) }
+        let predicates: [NSComparisonPredicate]
+        if let compound = predicate as? NSCompoundPredicate, compound.compoundPredicateType == .and {
+            predicates = compound.subpredicates.compactMap { $0 as? NSComparisonPredicate }
+            guard predicates.count == compound.subpredicates.count else {
+                return (predicate.description, eventRefs)
+            }
+        } else if let comparison = predicate as? NSComparisonPredicate {
+            predicates = [comparison]
+        } else {
+            return (predicate.description, eventRefs)
+        }
+        // The shape `events(_:in:)` builds: one any-change characteristic
+        // event per comparison clause, in event order. Exact-match events
+        // (values on the event, no clause) and significant-time events may
+        // sit alongside them in a mixed trigger — they pass through
+        // untouched.
+        let thresholdPositions = eventRefs.indices.filter {
+            eventRefs[$0].type == "characteristic" && eventRefs[$0].op == nil
+                && eventRefs[$0].valueDescription == nil
+        }
+        guard predicates.count == thresholdPositions.count, !predicates.isEmpty else {
+            return (predicate.description, eventRefs)
+        }
+        var stamped = eventRefs
+        var clauses: [String] = []
+        for (comparison, position) in zip(predicates, thresholdPositions) {
+            guard let op = Self.operator(for: comparison.comparisonPredicateOperator),
+                let constant = comparison.constantValue,
+                let characteristic = stamped[position].characteristicType
+            else { return (predicate.description, eventRefs) }
+            let rendered = String(describing: constant)
+            stamped[position].op = op.rawValue
+            stamped[position].valueDescription = rendered
+            clauses.append("\(characteristic) \(op.rawValue) \(rendered)")
+        }
+        return (clauses.joined(separator: " AND "), stamped)
+    }
+
+    /// The trigger-operator vocabulary a comparison predicate's operator
+    /// maps to, or nil when HomeKit used an operator Niles does not write.
+    static func `operator`(for comparisonOperator: NSComparisonPredicate.Operator) -> TriggerOperator? {
+        switch comparisonOperator {
+        case .equalTo: .equal
+        case .notEqualTo: .notEqual
+        case .lessThan: .lessThan
+        case .lessThanOrEqual: .lessThanOrEqual
+        case .greaterThan: .greaterThan
+        case .greaterThanOrEqual: .greaterThanOrEqual
+        default: nil
+        }
+    }
+
+    private static func eventRef(
+        characteristic: HMCharacteristic, value: Any?, op: TriggerOperator? = nil
+    ) -> EventRef {
+        EventRef(
+            type: "characteristic",
+            characteristicType: characteristic.characteristicType,
+            valueDescription: value.map(String.init(describing:)),
+            accessoryId: nil,
+            op: op.rawValue
+        )
+    }
+
     /// `HMPresenceEventType` rendered as its JSON-friendly name. Unknown
     /// future cases render as their debug name rather than a lie.
     static func presenceEventTypeDescription(_ type: HMPresenceEventType) -> String {
@@ -90,6 +199,16 @@ extension HomeManagerHomeKitService {
         case .atHome: return "atHome"
         case .notAtHome: return "notAtHome"
         @unknown default: return String(describing: type)
+        }
+    }
+
+    /// `HMSignificantEvent` rendered as its JSON-friendly name. Niles writes
+    /// only sunrise/sunset; other cases render as their debug name.
+    static func significantEventDescription(_ event: HMSignificantEvent) -> String {
+        switch event {
+        case .sunrise: return "sunrise"
+        case .sunset: return "sunset"
+        default: return String(describing: event)
         }
     }
 

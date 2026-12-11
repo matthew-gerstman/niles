@@ -183,12 +183,16 @@ struct ResolvedAction: Equatable, Sendable {
     var value: HomeKitValue
 }
 
-/// An event trigger member with the generic specialization chosen — the same
-/// set the read side enumerates (`HMCharacteristicEvent<NSNumber/NSString/
-/// NSNull>`, `HMPresenceEvent`).
+/// An event trigger member with the generic specialization chosen — the
+/// same set the read side enumerates (`HMCharacteristicEvent<NSNumber/NSString/
+/// NSNull>`, `HMPresenceEvent`, `HMSignificantTimeEvent`, `HMDurationEvent`).
 enum ResolvedEvent: Equatable, Sendable {
-    case characteristic(id: String, type: String, value: ResolvedTriggerValue)
+    case characteristic(id: String, type: String, value: ResolvedTriggerValue, op: TriggerOperator? = nil)
     case presence(atHome: Bool)
+    /// `HMSignificantTimeEvent` — sunrise/sunset with a minute offset.
+    case significantTime(significantEvent: SignificantTimeEventKind, offsetMinutes: Int?)
+    /// `HMDurationEvent` — fires N seconds after the trigger runs.
+    case duration(seconds: Int)
 }
 
 /// The chosen specialization and value for a characteristic event.
@@ -668,6 +672,10 @@ enum DeviceWriteResolver {
     }
 
     private static func resolveEvents(_ events: [TriggerEventSpec], in home: DeviceHomeView.Home) throws -> [ResolvedEvent] {
+        // Presence is evaluated by HomeKit as its own predicate and never
+        // mixes with the other event kinds; significant-time and duration
+        // events DO mix with characteristic events ("at sunset, when the
+        // light level is below 30").
         let kinds = events.map(\.presenceAtHome)
         guard kinds.allSatisfy({ $0 == nil }) || kinds.allSatisfy({ $0 != nil }) else {
             throw HomeKitWriteError.invalidOperation(
@@ -676,12 +684,19 @@ enum DeviceWriteResolver {
         }
         return try events.map { event in
             switch event {
-            case .characteristic(let accessoryId, let characteristicType, let value):
+            case .characteristic(let accessoryId, let characteristicType, let value, let op):
                 let accessory = try accessory(id: accessoryId, in: home)
                 guard let characteristic = accessory.services.flatMap(\.characteristics)
                     .first(where: { characteristicMatches($0, characteristicType) }) else {
                     throw HomeKitWriteError.objectMissing(
                         "Accessory “\(accessory.name)” has no characteristic \(characteristicType)."
+                    )
+                }
+                if let why = TriggerOperator.violation(
+                    op: op, value: value, format: characteristic.metadata?.format
+                ) {
+                    throw HomeKitWriteError.invalidOperation(
+                        "Characteristic \(characteristicType) on “\(accessory.name)” \(why)."
                     )
                 }
                 let resolved: ResolvedTriggerValue
@@ -701,9 +716,13 @@ enum DeviceWriteResolver {
                     }
                     resolved = .number(numeric)
                 }
-                return .characteristic(id: characteristic.id, type: characteristic.type, value: resolved)
+                return .characteristic(id: characteristic.id, type: characteristic.type, value: resolved, op: op)
             case .presence(let atHome):
                 return .presence(atHome: atHome)
+            case .significantTime(let significantEvent, let offsetMinutes):
+                return .significantTime(significantEvent: significantEvent, offsetMinutes: offsetMinutes)
+            case .duration(let seconds):
+                return .duration(seconds: seconds)
             }
         }
     }

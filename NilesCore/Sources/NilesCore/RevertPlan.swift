@@ -414,10 +414,22 @@ enum RevertPlanBuilder {
                 guard let accessoryId = event.accessoryId, let characteristic = event.characteristicType else {
                     return nil
                 }
+                let op = event.op.flatMap(TriggerOperator.init(rawValue:))
                 specs.append(.characteristic(
                     accessoryId: accessoryId, characteristic: characteristic,
-                    value: event.valueDescription.map { HomeKitValue(rendered: $0) }
+                    value: event.valueDescription.map { HomeKitValue(rendered: $0) },
+                    op: op == .equal ? nil : op
                 ))
+            case "significantTime":
+                // The kind marker rides `characteristicType` in the canonical
+                // key; a graph ref carries it in `valueDescription`.
+                guard let name = event.valueDescription,
+                    let kind = SignificantTimeEventKind(rawValue: name)
+                else { return nil }
+                specs.append(.significantTime(significantEvent: kind, offsetMinutes: event.offsetMinutes))
+            case "duration":
+                guard let rendered = event.valueDescription, let seconds = Int(rendered) else { return nil }
+                specs.append(.duration(seconds: seconds))
             default:
                 return nil
             }
