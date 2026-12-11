@@ -18,6 +18,16 @@ public actor FakeHomeKitService: HomeKitWriting {
     /// device executor uses.
     private var webhookConfigs: [WebhookConfiguration] = []
 
+    /// Test seam: the next `count` perform calls throw `error` instead
+    /// of executing — deterministic partial-failure fixtures for the bulk
+    /// paths (Approve All stops at the failing proposal; earlier steps stay
+    /// applied). Never set by production code.
+    private var pendingFailure: (remaining: Int, error: HomeKitWriteError)?
+
+    public func failNextPerforms(_ count: Int, with error: HomeKitWriteError) {
+        pendingFailure = (remaining: count, error: error)
+    }
+
     public init(graph: HomeGraph = HomeGraph()) {
         self.graph = graph
     }
@@ -37,6 +47,10 @@ public actor FakeHomeKitService: HomeKitWriting {
     // MARK: - HomeKitWriting
 
     public func perform(_ operation: HomeKitOperation) async throws -> String? {
+        if let failure = pendingFailure, failure.remaining > 0 {
+            pendingFailure?.remaining -= 1
+            throw failure.error
+        }
         switch operation {
         case .addRoom(let homeId, let name):
             let h = try indexOfHome(id: homeId)
