@@ -64,11 +64,15 @@ public final class LiveNilesStore {
         notifier: ProposalNotifier,
         tokenStore: any TokenStoring = KeychainTokenStore(),
         pollInterval: Duration = .seconds(1),
-        activityLog: ActivityLog? = nil
+        activityLog: ActivityLog? = nil,
+        events: HomeEventStore? = nil,
+        webhooks: WebhookDispatcher? = nil
     ) {
         self.coordinator = coordinator
         self.notifier = notifier
         self.pollInterval = pollInterval
+        self.events = events
+        self.webhooks = webhooks
         let activityLog = activityLog ?? ActivityLog()
 
         let queue = LiveQueueStore(coordinator: coordinator, activityLog: activityLog)
