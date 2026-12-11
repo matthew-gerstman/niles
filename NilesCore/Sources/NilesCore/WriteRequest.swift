@@ -521,7 +521,7 @@ private struct Args {
         }
         let service = object["service"]?.stringValue
         let serviceIndex = try optionalInt(
-            object["serviceIndex"], name: "\(name).serviceIndex"
+            object["serviceIndex"], name: prefix + "serviceIndex"
         )
         guard service == nil || serviceIndex == nil else {
             throw ProposalStoreError.invalidArguments(

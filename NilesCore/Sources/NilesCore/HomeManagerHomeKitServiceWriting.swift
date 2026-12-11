@@ -287,14 +287,14 @@ extension HomeManagerHomeKitService: HomeKitWriting {
             try await Self.updateName(try Self.accessory(accessoryId, in: home), to: to)
             return nil
 
-        case .renameService(let homeId, let target, let to):
+        case .renameService(let homeId, let accessoryId, let serviceId, let to):
             let home = try Self.home(homeId, in: homes)
-            let accessory = try Self.accessory(target.accessoryId, in: home)
+            let accessory = try Self.accessory(accessoryId, in: home)
             // The plan pinned the resolved service's id; re-resolve by id
             // here — the same re-resolution every staged reference gets.
-            guard let service = accessory.services.first(where: { $0.uniqueIdentifier.uuidString == target.service }) else {
+            guard let service = accessory.services.first(where: { $0.uniqueIdentifier.uuidString == serviceId }) else {
                 throw HomeKitWriteError.objectMissing(
-                    "No service \(target.service) on “\(accessory.name)”."
+                    "No service \(serviceId) on “\(accessory.name)”."
                 )
             }
             try await Self.updateName(service, to: to)
