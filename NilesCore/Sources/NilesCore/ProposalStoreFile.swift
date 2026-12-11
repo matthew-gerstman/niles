@@ -34,6 +34,19 @@ public struct ProposalPersistedState: Codable, Sendable, Equatable {
         reconfirmDetails =
             try container.decodeIfPresent([String: ReconfirmDetail].self, forKey: .reconfirmDetails) ?? [:]
     }
+
+    /// Memberwise — the custom Codable init suppresses the implicit one.
+    public init(
+        proposals: [Proposal] = [],
+        operations: [String: [HomeKitOperation]] = [:],
+        revertPlans: [String: RevertPlan] = [:],
+        reconfirmDetails: [String: ReconfirmDetail] = [:]
+    ) {
+        self.proposals = proposals
+        self.operations = operations
+        self.revertPlans = revertPlans
+        self.reconfirmDetails = reconfirmDetails
+    }
 }
 
 /// The execution detail a reconfirm needs: the operations an executed
