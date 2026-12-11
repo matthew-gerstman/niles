@@ -221,7 +221,7 @@ import Testing
             await harness.dispatcher.deliver(webhookEvent(.characteristicChange))
         }
         #expect(harness.transport.allRequests.count == 3)
-        #expect(!await harness.breaker.allowsDelivery())
+        #expect(await !harness.breaker.allowsDelivery())
 
         // Tripped: events keep arriving but nothing is POSTed.
         await harness.dispatcher.deliver(webhookEvent(.characteristicChange))

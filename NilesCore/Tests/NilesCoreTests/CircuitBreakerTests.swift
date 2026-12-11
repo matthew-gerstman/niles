@@ -18,7 +18,7 @@ import Testing
         await breaker.recordFailure("attempt 2")
         #expect(await breaker.allowsDelivery())
         await breaker.recordFailure("attempt 3")
-        #expect(!await breaker.allowsDelivery())
+        #expect(await !breaker.allowsDelivery())
         let state = await breaker.persistedState()
         #expect(state.tripped)
         #expect(state.reason == "attempt 3")
@@ -33,17 +33,17 @@ import Testing
         await breaker.recordFailure("4")
         #expect(await breaker.allowsDelivery())
         await breaker.recordFailure("5")
-        #expect(!await breaker.allowsDelivery())
+        #expect(await !breaker.allowsDelivery())
     }
 
     @Test func successNeverUntripsAndManualResetIsTheOnlyWayBack() async {
         let breaker = makeBreaker(threshold: 1)
         await breaker.recordFailure("dead endpoint")
-        #expect(!await breaker.allowsDelivery())
+        #expect(await !breaker.allowsDelivery())
         // Deliveries succeed again upstream — the breaker does not care.
         await breaker.recordSuccess()
         await breaker.recordSuccess()
-        #expect(!await breaker.allowsDelivery())
+        #expect(await !breaker.allowsDelivery())
         await breaker.manualReset()
         #expect(await breaker.allowsDelivery())
         // And the state is clean.
@@ -63,11 +63,11 @@ import Testing
         let snapshot = await tripped.persistedState()
 
         let reloaded = CircuitBreaker(initialState: snapshot)
-        #expect(!await reloaded.allowsDelivery())
+        #expect(await !reloaded.allowsDelivery())
         // Restore is for the sync-at-init-less composition path, and never
         // un-trips a live breaker.
         await reloaded.restore(CircuitBreaker.PersistedState(tripped: false))
-        #expect(!await reloaded.allowsDelivery())
+        #expect(await !reloaded.allowsDelivery())
         await reloaded.manualReset()
         #expect(await reloaded.allowsDelivery())
     }
