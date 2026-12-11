@@ -120,7 +120,19 @@ public struct SceneActionKey: Codable, Hashable, Sendable {
                         || $0.serviceType.map { $0.caseInsensitiveCompare(wanted) == .orderedSame } == true
                 }?.id
         } else {
-            resolvedId = nil
+            // No selector: resolve by characteristic the same way the
+            // executor's `action(from:)` does — otherwise a selectorless
+            // spec keys as canonicalService nil while the row it produced
+            // carries the resolved id, and the evidence check can never
+            // confirm its own write.
+            resolvedId = home.rooms.flatMap(\.accessories)
+                .first { $0.id == spec.accessoryId }?.services
+                .first {
+                    $0.characteristics.contains {
+                        $0.type.caseInsensitiveCompare(spec.characteristic) == .orderedSame
+                            || $0.name.map { $0.caseInsensitiveCompare(spec.characteristic) == .orderedSame } == true
+                    }
+                }?.id
         }
         self.init(
             accessoryId: spec.accessoryId,
@@ -284,6 +296,37 @@ public enum TriggerOperator: String, Codable, Sendable, Equatable, CaseIterable 
     }
 }
 
+/// The press an event trigger watches on a stateful programmable switch —
+/// the W3 button vocabulary (spec art_nM0AhJg8, W3). The raw value is the
+/// canonical spelling the agent surface documents. Fast-mode buttons
+/// (the switch reports its press in the event value) and multi-event-mode
+/// buttons (one service per gang, addressed by `serviceIndex`) both map to
+/// this same kind — the selector convention disambiguates the gang.
+public enum SwitchPressKind: String, Codable, Sendable, Equatable, Hashable, CaseIterable {
+    case single
+    case double
+    case long
+
+    /// How the press reads on a review card and in evidence.
+    public var words: String {
+        switch self {
+        case .single: "single-press"
+        case .double: "double-press"
+        case .long: "long-press"
+        }
+    }
+
+    /// The `programmable_switch_event` trigger value the press maps to —
+    /// HomeKit's event-value convention (0 single, 1 double, 2 long).
+    public var eventValue: Int {
+        switch self {
+        case .single: 0
+        case .double: 1
+        case .long: 2
+        }
+    }
+}
+
 /// The significant time a trigger event can be anchored to — HomeKit's
 /// `HMSignificantEvent` sunrise/sunset pair. Other cases (midnight and
 /// friends) stay unwritten: Niles stages only what its cards can describe.
@@ -315,6 +358,16 @@ public enum TriggerEventSpec: Sendable, Equatable, Hashable {
     /// effect. Maps to `HMDurationEvent` — the HomeKit mechanism behind
     /// HomeClaw's auto-revert duration. End events only.
     case duration(seconds: Int = 0)
+    /// A stateful programmable switch press (W3): one gang of an Aqara-style
+    /// button or a doorbell input, addressed by the W2 selectors — the same
+    /// `service`/`serviceIndex` spellings scene actions take. Maps to
+    /// `HMCharacteristicEvent<NSNumber>` on `programmable_switch_event`
+    /// (value 0 single, 1 double, 2 long) — the event HomeClaw's button
+    /// programming writes. Mixes with significant-time and duration events
+    /// the way characteristic events do.
+    case programmableSwitch(
+        accessoryId: String, service: String?, serviceIndex: Int?, press: SwitchPressKind
+    )
 
     /// Whether this event fires when users arrive (vs. leave).
     public var presenceAtHome: Bool? {
@@ -323,6 +376,19 @@ public enum TriggerEventSpec: Sendable, Equatable, Hashable {
         case .presence(let atHome): atHome
         case .significantTime: nil
         case .duration: nil
+        case .programmableSwitch: nil
+        }
+    }
+
+    /// The pressed button's service spec — selector-addressed like a scene
+    /// action's — or nil for the other event kinds.
+    public var programmableSwitchSpec: (accessoryId: String, service: String?, serviceIndex: Int?, press: SwitchPressKind)? {
+        switch self {
+        case .programmableSwitch(
+            let accessoryId, let service, let serviceIndex, let press
+        ):
+            (accessoryId, service, serviceIndex, press)
+        default: nil
         }
     }
 
@@ -341,7 +407,7 @@ public enum TriggerEventSpec: Sendable, Equatable, Hashable {
 // labeled payloads keyed by their labels, unlabeled ones by `_0, _1, …`.
 extension TriggerEventSpec: Codable {
     private enum CodingKeys: String, CodingKey {
-        case characteristic, presence, significantTime, duration
+        case characteristic, presence, significantTime, duration, programmableSwitch
     }
     private enum CharacteristicKeys: String, CodingKey {
         case accessoryId, characteristic, value, op
@@ -349,6 +415,9 @@ extension TriggerEventSpec: Codable {
     private enum PresenceKeys: String, CodingKey { case atHome }
     private enum SignificantTimeKeys: String, CodingKey {
         case significantEvent, offsetMinutes
+    }
+    private enum ProgrammableSwitchKeys: String, CodingKey {
+        case accessoryId, service, serviceIndex, press
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -371,6 +440,12 @@ extension TriggerEventSpec: Codable {
             try nested.encodeIfPresent(offsetMinutes, forKey: .offsetMinutes)
         case .duration(let seconds):
             try container.encode(seconds, forKey: .duration)
+        case .programmableSwitch(let accessoryId, let service, let serviceIndex, let press):
+            var nested = container.nestedContainer(keyedBy: ProgrammableSwitchKeys.self, forKey: .programmableSwitch)
+            try nested.encode(accessoryId, forKey: .accessoryId)
+            try nested.encodeIfPresent(service, forKey: .service)
+            try nested.encodeIfPresent(serviceIndex, forKey: .serviceIndex)
+            try nested.encode(press, forKey: .press)
         }
     }
 
@@ -404,6 +479,21 @@ extension TriggerEventSpec: Codable {
         }
         if let seconds = try? container.decode(Int.self, forKey: .duration) {
             self = .duration(seconds: seconds)
+            return
+        }
+        if let nested = try? container.nestedContainer(keyedBy: ProgrammableSwitchKeys.self, forKey: .programmableSwitch) {
+            guard let press = try? nested.decode(SwitchPressKind.self, forKey: .press) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .programmableSwitch, in: container,
+                    debugDescription: "Unrecognized programmable-switch press kind."
+                )
+            }
+            self = .programmableSwitch(
+                accessoryId: try nested.decode(String.self, forKey: .accessoryId),
+                service: try nested.decodeIfPresent(String.self, forKey: .service),
+                serviceIndex: try nested.decodeIfPresent(Int.self, forKey: .serviceIndex),
+                press: press
+            )
             return
         }
         throw DecodingError.dataCorruptedError(
@@ -642,6 +732,18 @@ extension TriggerEventSpec {
                 accessoryId: nil, characteristicType: Self.durationKind,
                 valueDescription: String(describing: seconds)
             )
+        case .programmableSwitch(let accessoryId, _, _, let press):
+            // The selector spelling does not ride the identity — the graph's
+            // EventRef carries the resolved service index instead, and the
+            // identity is accessory + press kind. Two spellings of the same
+            // gang produce the same key, matching the canonicalization rule
+            // the characteristic events run.
+            return CanonicalTriggerEvent(
+                isPresence: false, atHome: nil,
+                accessoryId: accessoryId,
+                characteristicType: Self.programmableSwitchKind,
+                valueDescription: Self.programmableSwitchValue(press)
+            )
         }
     }
 
@@ -649,6 +751,35 @@ extension TriggerEventSpec {
     static let significantTimeKind = "significantTime"
     /// The canonical characteristicType marker for a duration event.
     static let durationKind = "duration"
+    /// The canonical characteristicType marker for a programmable-switch
+    /// press (W3).
+    static let programmableSwitchKind = "programmableSwitch"
+    /// The HomeKit characteristic type a stateful programmable switch
+    /// reports presses on (`programmable_switch_event`, 0x0073 — the
+    /// event HomeClaw's button programming writes).
+    static let programmableSwitchEventType = "00000073-0000-1000-8000-0026BB765291"
+    /// The event-value rendering per press kind — `HMCharacteristicEvent
+    /// <NSNumber>` trigger values on `programmable_switch_event` (0 =
+    /// single, 1 = double, 2 = long).
+    static func programmableSwitchValue(_ press: SwitchPressKind) -> String {
+        switch press {
+        case .single: "0"
+        case .double: "1"
+        case .long: "2"
+        }
+    }
+
+    /// The press kind an event value maps back to, or nil when the value is
+    /// not one Niles writes — an unknown rendering on the read side stays
+    /// what it is, never a guessed press.
+    static func press(forEventValue raw: Int) -> SwitchPressKind? {
+        switch raw {
+        case 0: .single
+        case 1: .double
+        case 2: .long
+        default: nil
+        }
+    }
 
     private static func significantTimeValue(
         _ event: SignificantTimeEventKind, _ offsetMinutes: Int?
@@ -687,6 +818,17 @@ extension HomeGraph.EventRef {
                 isPresence: false, atHome: nil,
                 accessoryId: nil,
                 characteristicType: TriggerEventSpec.durationKind,
+                valueDescription: valueDescription
+            )
+        }
+        if type == TriggerEventSpec.programmableSwitchKind {
+            // The read-back carries the accessory and press value; the
+            // service index is read, not matched — identity is accessory +
+            // press, the same shape the spec side keys.
+            return CanonicalTriggerEvent(
+                isPresence: false, atHome: nil,
+                accessoryId: accessoryId,
+                characteristicType: TriggerEventSpec.programmableSwitchKind,
                 valueDescription: valueDescription
             )
         }

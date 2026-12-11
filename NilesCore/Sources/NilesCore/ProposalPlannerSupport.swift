@@ -133,6 +133,12 @@ extension ProposalPlanner {
         if ref.type == TriggerEventSpec.durationKind {
             return "runs \(ref.valueDescription ?? "?")s after the trigger"
         }
+        if ref.type == TriggerEventSpec.programmableSwitchKind {
+            let press = ref.valueDescription.flatMap(Int.init)
+                .flatMap(TriggerEventSpec.press(forEventValue:)) ?? .single
+            let gang = ref.serviceIndex.map { " (button \($0))" } ?? ""
+            return "\(accessoryName)\(gang) \(press.words)"
+        }
         let characteristicName = ref.characteristicType ?? "a characteristic"
         if let opRaw = ref.op, let op = TriggerOperator(rawValue: opRaw), op != .equal,
             let value = ref.valueDescription
@@ -183,6 +189,11 @@ extension ProposalPlanner {
                     "Significant-time events (sunrise/sunset) activate the trigger — they belong in events, not endEvents."
                 )
             }
+            if case .programmableSwitch = event {
+                throw PlannerError.invalidInput(
+                    "Button-press events activate the trigger — they belong in events, not endEvents."
+                )
+            }
         }
     }
 
@@ -228,6 +239,44 @@ extension ProposalPlanner {
                 }
             case .presence, .significantTime, .duration:
                 continue
+            case .programmableSwitch(let accessoryId, let service, let serviceIndex, _):
+                // W3: the button service is selector-addressed like a scene
+                // action's — the same W2 rule, same wording. With no
+                // selector at all, the one service carrying
+                // programmable_switch_event is targeted (first-match with a
+                // warning when several carry it — impossible on real
+                // buttons, but the rule is total).
+                guard let accessory = accessory(id: accessoryId, in: home) else {
+                    let error = PlannerError.unknownAccessory(id: accessoryId, home: home.name)
+                    failures.append("Event \(index + 1): \(error.message)")
+                    continue
+                }
+                let candidates = ServiceSelectorRule.candidates(from: accessory)
+                let selection = ServiceSelectorRule.select(
+                    service: service, serviceIndex: serviceIndex,
+                    characteristic: TriggerEventSpec.programmableSwitchEventType, in: candidates
+                )
+                switch selection {
+                case .resolved(_, let ambiguityCandidates):
+                    if let carrying = ambiguityCandidates {
+                        notes.append(ProposalCardLine(
+                            .note,
+                            "⚠ Event \(index + 1): the press event on “\(accessory.name)” matches \(carrying.count) services — "
+                                + "the first is targeted. Pass serviceIndex to pick a button. Candidates: "
+                                + carrying.map(\.label).joined(separator: ", ") + "."
+                        ))
+                    }
+                case .ambiguous(let carrying):
+                    failures.append(
+                        "Event \(index + 1): Service “\(service ?? "?")” matches \(carrying.count) services on “\(accessory.name)” "
+                            + "carrying programmable_switch_event — pass serviceIndex instead. Candidates: "
+                            + carrying.map(\.label).joined(separator: ", ") + "."
+                    )
+                case .missing(let why):
+                    failures.append("Event \(index + 1): \(why)")
+                case .unsupported(let why):
+                    failures.append("Event \(index + 1): \(why)")
+                }
             }
         }
         if !failures.isEmpty {

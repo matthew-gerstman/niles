@@ -94,13 +94,17 @@ Characteristic events take an optional **`operator`**: `==`, `!=`, `<`, `<=`, `>
 
 Event triggers also accept **significant-time events** — `{significantTime: "sunrise" | "sunset", offsetMinutes?: N}` (negative = before), e.g. "30 minutes after sunset" — in main events only, combinable with characteristic-event conditions (they AND). **Auto-revert** is a duration end event — `{durationSeconds: N}` in `endEvents` — firing N seconds after the trigger runs so HomeKit restores the prior state. Duration events in `events` and significant-time events in `endEvents` are refused at staging. (These live on the event trigger, not the timer: HomeKit's `HMTimerTrigger` holds only a fire date and recurrence — `HMSignificantTimeEvent` and `HMDurationEvent` are `HMEventTrigger` event kinds.)
 
+### Button-press events (stateful programmable switches)
+
+Aqara-style buttons and doorbells with `input_event` are watched with a **button-press event**: `{accessoryId, press: "single" | "double" | "long", service?|serviceIndex?}` in an event trigger's `events`. One press kind per event — mix three events (or different gangs) in one trigger to catch more. Address the gang with the selector convention below: on a multi-button accessory, pass `serviceIndex` — an ambiguous selector is refused naming every candidate, and an index no service carries is refused listing the available ones. Button triggers are **created disabled** like every other automation; arming is its own `set_trigger_state` approval. Read-backs show the press as `programmable_switch` with the resolved `serviceIndex`.
+
 ### Undo is staged, not executed
 
 `create(kind: "undo", proposalId:)` stages the paired revert of an **executed** proposal — the revert itself waits for a human approval like any write; the agent can never apply one. A diverged home refuses with the divergences named (`undoConflict`); scene executions, never-executed proposals, and already-undone proposals refuse with `notRevertable`. Prefer `execute_scene`/`stage_batch` over their `create` kind spellings (`scene-execution`/`batch`) — same resources, friendlier wrappers.
 
 ## 5. Tool surface
 
-44 tools are registered. 17 are the current surface; 27 carry **DEPRECATED** markers in their own descriptions — fully functional, listed for compatibility, each one naming its unified replacement.
+45 tools are registered. 18 are the current surface; 27 carry **DEPRECATED** markers in their own descriptions — fully functional, listed for compatibility, each one naming its unified replacement.
 
 **Consolidated reads (3):** `search`, `get_details`, `get_device_map`
 
@@ -113,7 +117,7 @@ Event triggers also accept **significant-time events** — `{significantTime: "s
 | `rename` | `entityId`, `newName` | room, zone, scene, group, accessory |
 | `delete` | `entityId`, `deleteLinkedTriggers?` | destructive; per-type consequences on the review card |
 
-**Dedicated, not deprecated (14):** `stage_batch` (many operations, ONE proposal — 1–20 entries, all-or-nothing planning, no `set_trigger_state` or webhook members), `execute_scene` and `write_characteristic` (device-immediate), `set_trigger_state` (arm/disarm — never absorbed into `update`), `rename_service` (rename one gang of a multi-gang accessory), `identify_accessory`, `unblock_accessory`, `assign_accessory_to_room`, `get_proposal`, `set_alias` / `update_alias` / `remove_alias` (user-defined device aliases — Niles-side names the device map renders; they change nothing in the Home app), and the webhook surface: `create_webhook` (stage a URL + trigger list + optional signing token), `update_webhook` (re-point or re-filter), `delete_webhook` (destructive; removes the token with it).
+**Dedicated, not deprecated (14):** `stage_batch` (many operations, ONE proposal — 1–20 entries, all-or-nothing planning, no `set_trigger_state` or webhook members), `execute_scene` and `write_characteristic` (device-immediate), `set_trigger_state` (arm/disarm — never absorbed into `update`), `rename_service` (rename one gang of a multi-gang accessory), `identify_accessory`, `unblock_accessory`, `assign_accessory_to_room`, `migrate_actions` (accessory replacement: a read-only plan by default — every scene action and trigger event referencing the accessory; `apply: true` stages ONE proposal rewriting them to the replacement. Visible scenes and readable trigger events only — hidden automation-only action sets are Apple-private and are NOT migrated, and the tool says so), `get_proposal`, `set_alias` / `update_alias` / `remove_alias` (user-defined device aliases — Niles-side names the device map renders; they change nothing in the Home app), and the webhook surface: `create_webhook` (stage a URL + trigger list + optional signing token), `update_webhook` (re-point or re-filter), `delete_webhook` (destructive; removes the token with it).
 
 **Home events (`get_events`):** a read tool over the home event log — characteristic changes, reachability flips, and scene executions with timestamps, filterable by `accessoryId`, `type`, and `since`. **Capture is foreground-only**: events are recorded only while Niles is open and in the foreground, and periods without capture appear as explicit `gap` entries — a gap means unobserved time, never a quiet home. Webhook delivery of these events is configured through the staged `create_webhook`/`update_webhook`/`delete_webhook` writes; payloads carry home state only (never the token), deliveries are HMAC-SHA256-signed in `X-Niles-Signature` when a token is configured, and a circuit breaker stops delivery after repeated failures until a human resets it in the queue screen.
 
@@ -130,7 +134,7 @@ Event triggers also accept **significant-time events** — `{significantTime: "s
 
 ### Multi-gang accessories: the service selector convention
 
-Multi-gang accessories (a 4-button switch, a doorbell with several inputs) expose one service per gang, and the gangs frequently share one name — a Hue dimmer switch carries twelve services all named "Hue dimmer switch". Addressing them by service name alone collapses the gangs. Niles's selector convention has three spellings, accepted wherever a service is targeted (`scene`/`create`/`update` action rows, `write_characteristic`, `rename_service`):
+Multi-gang accessories (a 4-button switch, a doorbell with several inputs) expose one service per gang, and the gangs frequently share one name — a Hue dimmer switch carries twelve services all named "Hue dimmer switch". Addressing them by service name alone collapses the gangs. Niles's selector convention has three spellings, accepted wherever a service is targeted (`scene`/`create`/`update` action rows, `write_characteristic`, `rename_service`, button-press events):
 
 - **`serviceIndex`** (integer, 1-based) — the service's Label Index. The spelling that survives duplicate names; prefer it on any multi-gang accessory. Find indices in `get_details(kind: "accessory", id:)` (each service row carries `serviceIndex`) or `get_rooms(detail: "full")`.
 - **`service`** (string) — the service's id, name, or type. Fine on single-service accessories and unambiguous multi-service ones.

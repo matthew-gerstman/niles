@@ -92,6 +92,7 @@ extension ProposalStore {
         "create_service_group": "group create",
         "create_timer_trigger": "timer create",
         "create_event_trigger": "automation create",
+        "migrate_actions": "accessory migration",
         "rename": "rename",
         "rename_room": "rename",
         "rename_zone": "rename",

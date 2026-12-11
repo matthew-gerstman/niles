@@ -87,6 +87,11 @@ public enum ResourcePatch: Sendable, Equatable {
     case sceneExecution(sceneId: String)
     case undo(proposalId: String)
     case batch([BatchOperation])
+    /// The staged apply of `migrate_actions` (W3): rewrite every scene
+    /// action and trigger event referencing `accessoryId` to point at
+    /// `replacementId` (same home). One proposal, full before/after list,
+    /// undo via the paired revert.
+    case accessoryMigration(accessoryId: String, replacementId: String)
     // Update-shaped payloads — the id rides the verb.
     case name(String)
     case sceneActions([SceneActionSpec])
@@ -338,6 +343,8 @@ public struct CRUDCore: HomeCRUD {
                 homeId: homeId, name: name, events: events, endEvents: endEvents,
                 executeOnce: executeOnce, sceneId: sceneId
             )
+        case (.accessoryMigration, .accessoryMigration(let accessoryId, let replacementId)):
+            return .applyAccessoryMigration(accessoryId: accessoryId, replacementId: replacementId)
         case (.sceneExecution, .sceneExecution(let sceneId)):
             return .executeScene(sceneId: sceneId)
         case (.alias, .newAlias(let accessoryId, let serviceId, let alias)):

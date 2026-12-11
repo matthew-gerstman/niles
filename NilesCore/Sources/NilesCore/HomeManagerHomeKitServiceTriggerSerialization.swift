@@ -97,8 +97,24 @@ extension HomeManagerHomeKitService {
         }
         // `HMCharacteristicEvent` is generic over its target value type and
         // has no public non-generic base, so match the concrete
-        // specializations HomeKit actually produces.
+        // specializations HomeKit actually produces. A number-specialized
+        // event on `programmable_switch_event` (W3) reads as a button press.
         if let numberEvent = event as? HMCharacteristicEvent<NSNumber> {
+            if numberEvent.characteristic.characteristicType == TriggerEventSpec.programmableSwitchEventType,
+                let raw = numberEvent.triggerValue?.intValue,
+                let press = TriggerEventSpec.press(forEventValue: raw)
+            {
+                return EventRef(
+                    type: TriggerEventSpec.programmableSwitchKind,
+                    characteristicType: TriggerEventSpec.programmableSwitchEventType,
+                    valueDescription: TriggerEventSpec.programmableSwitchValue(press),
+                    accessoryId: numberEvent.characteristic.service?.accessory?.uniqueIdentifier.uuidString,
+                    op: nil,
+                    offsetMinutes: nil,
+                    // The W2 selector read-back: which gang the event watches.
+                    serviceIndex: numberEvent.characteristic.service.map(Self.labelIndex(of:)) ?? nil
+                )
+            }
             return eventRef(characteristic: numberEvent.characteristic, value: numberEvent.triggerValue)
         }
         if let stringEvent = event as? HMCharacteristicEvent<NSString> {

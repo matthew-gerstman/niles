@@ -321,10 +321,18 @@ enum RevertPlanBuilder {
             let removedActions = scene.actions.filter { removedKeys.contains(SceneActionKey(action: $0)) }
             guard let removedSpecs = Self.sceneSpecs(from: removedActions), removedSpecs.count == removedActions.count
             else { return nil }
+            // Rows execution added are keyed from the post-execution graph:
+            // they carry the resolved service ids the executor pinned, so a
+            // spec-spelled key (unresolved) would miss them and the undo
+            // would leave the added rows in place.
+            let addedKeys: [SceneActionKey] = postGraph.homes
+                .first(where: { $0.scenes.contains { $0.id == sceneId } })
+                .map { postHome in add.map { SceneActionKey(spec: $0, resolvingIn: postHome) } }
+                ?? []
             return BuiltRevert(
                 operations: [.setSceneActions(
                     homeId: homeId, sceneId: sceneId,
-                    add: removedSpecs, remove: add.map(SceneActionKey.init(spec:))
+                    add: removedSpecs, remove: addedKeys
                 )],
                 memberRestore: nil, recreatedNames: []
             )
@@ -491,6 +499,21 @@ enum RevertPlanBuilder {
             case "duration":
                 guard let rendered = event.valueDescription, let seconds = Int(rendered) else { return nil }
                 specs.append(.duration(seconds: seconds))
+            case TriggerEventSpec.programmableSwitchKind:
+                // The read-back pins accessory and press; the selector
+                // spelling re-resolves from the pinned service index at
+                // planning (the same read-back-driven revert every
+                // selector-addressed write uses).
+                guard let accessoryId = event.accessoryId,
+                    let raw = event.valueDescription.flatMap(Int.init),
+                    let press = TriggerEventSpec.press(forEventValue: raw)
+                else { return nil }
+                specs.append(.programmableSwitch(
+                    accessoryId: accessoryId,
+                    service: nil,
+                    serviceIndex: event.serviceIndex,
+                    press: press
+                ))
             default:
                 return nil
             }

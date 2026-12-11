@@ -549,8 +549,56 @@ public actor FakeHomeKitService: HomeKitWriting {
                 characteristicType: nil,
                 valueDescription: String(describing: seconds)
             )
+        case .programmableSwitch(let accessoryId, let service, let serviceIndex, let press):
+            // The W2 read-back for button events: pin the resolved gang
+            // (serviceId, serviceIndex) on the row so a restated event
+            // re-addresses the same button.
+            let accessory = graph.homes.flatMap(\.rooms).flatMap(\.accessories)
+                .first { $0.id == accessoryId }
+            let services = accessory?.services ?? []
+            var resolvedService: HomeGraph.AccessoryService?
+            if let serviceIndex {
+                resolvedService = services.first { $0.serviceIndex == serviceIndex }
+            } else if let service {
+                resolvedService = services.first { Self.matches($0, selector: service) }
+            } else {
+                resolvedService = services.first { Self.carriesSwitchEvent($0) }
+            }
+            return HomeGraph.EventRef(
+                type: TriggerEventSpec.programmableSwitchKind,
+                characteristicType: TriggerEventSpec.programmableSwitchEventType,
+                valueDescription: TriggerEventSpec.programmableSwitchValue(press),
+                accessoryId: accessoryId,
+                op: nil,
+                offsetMinutes: nil,
+                serviceIndex: resolvedService?.serviceIndex
+            )
         }
     }
+
+    /// The W2 selector rule on a switch-event service: a selector matches
+    /// id, name, or service type case-insensitively; with no selector the
+    /// one service carrying `programmable_switch_event` is targeted.
+    private static func matches(
+        _ service: HomeGraph.AccessoryService, selector: String
+    ) -> Bool {
+        func isSame(_ candidate: String?) -> Bool {
+            guard let candidate else { return false }
+            return candidate.caseInsensitiveCompare(selector) == .orderedSame
+        }
+        return isSame(service.id)
+            || isSame(service.name)
+            || isSame(service.serviceType)
+    }
+
+    private static func carriesSwitchEvent(_ service: HomeGraph.AccessoryService) -> Bool {
+        service.characteristics.contains { characteristic in
+            characteristic.type.caseInsensitiveCompare(
+                TriggerEventSpec.programmableSwitchEventType
+            ) == .orderedSame
+        }
+    }
+
 
     /// The predicate the real adapter derives from the events: exact-match
     /// characteristic events run unpredicated (their value rides the

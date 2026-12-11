@@ -163,6 +163,18 @@ public enum ProposalPlanner {
                     + "(create(kind: \"undo\", proposalId: \"\(proposalId)\")) "
                     + "so its conflict check runs against the live home alone."
             )
+        case .planAccessoryMigration:
+            // Unreachable through `WriteToolRegistry.call` — the planning
+            // step answers in-band there (a read, never a proposal).
+            // Reached only as a batch member, where it is refused: a
+            // read has no business in a staged write.
+            throw PlannerError.invalidInput(
+                "migrate_actions without apply: true is a read — it plans only and never stages. Call it on its own; a batch member must be a staged write."
+            )
+        case .applyAccessoryMigration(let accessoryId, let replacementId):
+            return try applyAccessoryMigration(
+                accessoryId: accessoryId, replacementId: replacementId, graph: graph
+            )
         }
     }
 
@@ -213,6 +225,20 @@ extension TriggerEventSpec {
                 : "\(magnitude) \(unit) after \(significantEvent.rawValue)"
         case .duration(let seconds):
             return "runs \(seconds)s after the trigger"
+        case .programmableSwitch(let accessoryId, let service, let serviceIndex, let press):
+            let accessory = home.rooms.flatMap { $0.accessories }
+                .first { $0.id == accessoryId }?.name ?? accessoryId
+            // The card names the gang, never collapses it — the W2
+            // read-back rule on the write side's card.
+            let gang: String
+            if let serviceIndex {
+                gang = " (button \(serviceIndex))"
+            } else if let service {
+                gang = " (button “\(service)”)"
+            } else {
+                gang = ""
+            }
+            return "\(accessory)\(gang) \(press.words)"
         }
     }
 }

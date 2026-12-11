@@ -198,6 +198,13 @@ enum ResolvedEvent: Equatable, Sendable {
     case significantTime(significantEvent: SignificantTimeEventKind, offsetMinutes: Int?)
     /// `HMDurationEvent` — fires N seconds after the trigger runs.
     case duration(seconds: Int)
+    /// A stateful programmable switch press (W3) — `HMCharacteristicEvent
+    /// <NSNumber>` on `programmable_switch_event`, the button's service
+    /// pinned by id (the W2 selector resolved at staging, re-pinned here).
+    case programmableSwitch(
+        accessoryId: String, serviceId: String, serviceIndex: Int?, characteristicId: String,
+        press: SwitchPressKind
+    )
 }
 
 /// The chosen specialization and value for a characteristic event.
@@ -766,6 +773,50 @@ enum DeviceWriteResolver {
                 return .significantTime(significantEvent: significantEvent, offsetMinutes: offsetMinutes)
             case .duration(let seconds):
                 return .duration(seconds: seconds)
+            case .programmableSwitch(let accessoryId, let service, let serviceIndex, let press):
+                // W3: resolve the button service by the W2 selector rule —
+                // the same rule scene actions run, so an ambiguous selector
+                // fails identically at staging and execution.
+                let accessory = try accessory(id: accessoryId, in: home)
+                let candidates = ServiceSelectorRule.candidates(from: accessory)
+                let selection = ServiceSelectorRule.select(
+                    service: service, serviceIndex: serviceIndex,
+                    characteristic: TriggerEventSpec.programmableSwitchEventType, in: candidates
+                )
+                let buttonService: DeviceHomeView.Service
+                switch selection {
+                case .resolved(let candidate, _):
+                    guard let matched = accessory.services.first(where: { $0.id == candidate.id }) else {
+                        throw HomeKitWriteError.objectMissing(
+                            "No service \(candidate.id) on “\(accessory.name)”."
+                        )
+                    }
+                    buttonService = matched
+                case .ambiguous(let matching):
+                    throw HomeKitWriteError.invalidOperation(
+                        "The service selector matches \(matching.count) services on “\(accessory.name)” — "
+                            + "pass serviceIndex. Candidates: "
+                            + matching.map(\.label).joined(separator: ", ") + "."
+                    )
+                case .missing(let message):
+                    throw HomeKitWriteError.objectMissing(message)
+                case .unsupported(let message):
+                    throw HomeKitWriteError.invalidOperation(message)
+                }
+                guard let pressCharacteristic = buttonService.characteristics.first(where: {
+                    characteristicMatches($0, TriggerEventSpec.programmableSwitchEventType)
+                }) else {
+                    throw HomeKitWriteError.objectMissing(
+                        "Service “\(buttonService.name ?? buttonService.serviceType)” has no programmable_switch_event characteristic."
+                    )
+                }
+                return .programmableSwitch(
+                    accessoryId: accessory.id,
+                    serviceId: buttonService.id,
+                    serviceIndex: buttonService.serviceIndex,
+                    characteristicId: pressCharacteristic.id,
+                    press: press
+                )
             }
         }
     }
