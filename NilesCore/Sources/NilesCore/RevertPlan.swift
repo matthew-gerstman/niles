@@ -209,6 +209,23 @@ enum RevertPlanBuilder {
         case .renameAccessory(let homeId, let accessoryId, _):
             guard let prior = Self.accessories(in: graph).first(where: { $0.id == accessoryId })?.name else { return nil }
             return BuiltRevert(operations: [.renameAccessory(homeId: homeId, accessoryId: accessoryId, to: prior)], memberRestore: nil, recreatedNames: [])
+        case .renameService(let homeId, let target, _):
+            // Swap-undo: rename the same service back to its prior name.
+            // The target already carries the pinned service id, so the
+            // revert re-addresses the exact gang it renamed.
+            guard let prior = Self.accessories(in: graph).first(where: { $0.id == target.accessoryId })?
+                .services.first(where: { $0.id == target.service })?.name
+            else { return nil }
+            return BuiltRevert(
+                operations: [.renameService(
+                    homeId: homeId,
+                    target: ServiceRefSpec(
+                        accessoryId: target.accessoryId, service: target.service, serviceIndex: nil
+                    ),
+                    to: prior
+                )],
+                memberRestore: nil, recreatedNames: []
+            )
 
         // Deletes revert to re-creating the object (same name) and
         // restoring its prior membership. The re-created object gets a
@@ -353,6 +370,7 @@ enum RevertPlanBuilder {
             return BuiltRevert(
                 operations: [.writeCharacteristic(homeId: homeId, action: SceneActionSpec(
                     accessoryId: action.accessoryId, service: action.service,
+                    serviceIndex: action.serviceIndex,
                     characteristic: action.characteristic, value: prior
                 ))],
                 memberRestore: nil, recreatedNames: []
@@ -434,8 +452,12 @@ enum RevertPlanBuilder {
         var specs: [SceneActionSpec] = []
         for action in actions {
             guard let accessoryId = action.accessoryId else { return nil }
+            // The selector read-back fields ride the revert: a restored
+            // action re-addresses the same gang via its pinned service id
+            // spelling (serviceIndex when the read-back carried one).
             specs.append(SceneActionSpec(
                 accessoryId: accessoryId, service: action.service,
+                serviceIndex: action.serviceIndex,
                 characteristic: action.characteristic,
                 value: HomeKitValue(rendered: action.valueDescription)
             ))

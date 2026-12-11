@@ -287,6 +287,19 @@ extension HomeManagerHomeKitService: HomeKitWriting {
             try await Self.updateName(try Self.accessory(accessoryId, in: home), to: to)
             return nil
 
+        case .renameService(let homeId, let accessoryId, let serviceId, let to):
+            let home = try Self.home(homeId, in: homes)
+            let accessory = try Self.accessory(accessoryId, in: home)
+            // The plan pinned the resolved service's id; re-resolve by id
+            // here — the same re-resolution every staged reference gets.
+            guard let service = accessory.services.first(where: { $0.uniqueIdentifier.uuidString == serviceId }) else {
+                throw HomeKitWriteError.objectMissing(
+                    "No service \(serviceId) on “\(accessory.name)”."
+                )
+            }
+            try await Self.updateName(service, to: to)
+            return nil
+
         case .identifyAccessory(let homeId, let accessoryId):
             let home = try Self.home(homeId, in: homes)
             try await Self.identify(try Self.accessory(accessoryId, in: home))
@@ -627,6 +640,7 @@ extension HomeManagerHomeKitService: HomeKitWriting {
                                 id: service.uniqueIdentifier.uuidString,
                                 name: service.name,
                                 serviceType: service.serviceType,
+                                serviceIndex: Self.labelIndex(of: service),
                                 characteristics: service.characteristics.map { characteristic in
                                     DeviceHomeView.Characteristic(
                                         id: characteristic.uniqueIdentifier.uuidString,
@@ -681,6 +695,14 @@ extension HomeManagerHomeKitService: HomeKitWriting {
     private static func updateName(_ group: HMServiceGroup, to name: String) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             group.updateName(name) { error in
+                if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+            }
+        }
+    }
+
+    private static func updateName(_ service: HMService, to name: String) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            service.updateName(name) { error in
                 if let error { continuation.resume(throwing: error) } else { continuation.resume() }
             }
         }

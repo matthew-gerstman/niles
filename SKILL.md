@@ -113,7 +113,7 @@ Event triggers also accept **significant-time events** — `{significantTime: "s
 | `rename` | `entityId`, `newName` | room, zone, scene, group, accessory |
 | `delete` | `entityId`, `deleteLinkedTriggers?` | destructive; per-type consequences on the review card |
 
-**Dedicated, not deprecated (11):** `stage_batch` (many operations, ONE proposal — 1–20 entries, all-or-nothing planning, no `set_trigger_state` or webhook members), `execute_scene` and `write_characteristic` (device-immediate), `set_trigger_state` (arm/disarm — never absorbed into `update`), `identify_accessory`, `unblock_accessory`, `assign_accessory_to_room`, `get_proposal`, `set_alias` / `update_alias` / `remove_alias` (user-defined device aliases — Niles-side names the device map renders; they change nothing in the Home app), and the webhook surface: `create_webhook` (stage a URL + trigger list + optional signing token), `update_webhook` (re-point or re-filter), `delete_webhook` (destructive; removes the token with it).
+**Dedicated, not deprecated (14):** `stage_batch` (many operations, ONE proposal — 1–20 entries, all-or-nothing planning, no `set_trigger_state` or webhook members), `execute_scene` and `write_characteristic` (device-immediate), `set_trigger_state` (arm/disarm — never absorbed into `update`), `rename_service` (rename one gang of a multi-gang accessory), `identify_accessory`, `unblock_accessory`, `assign_accessory_to_room`, `get_proposal`, `set_alias` / `update_alias` / `remove_alias` (user-defined device aliases — Niles-side names the device map renders; they change nothing in the Home app), and the webhook surface: `create_webhook` (stage a URL + trigger list + optional signing token), `update_webhook` (re-point or re-filter), `delete_webhook` (destructive; removes the token with it).
 
 **Home events (`get_events`):** a read tool over the home event log — characteristic changes, reachability flips, and scene executions with timestamps, filterable by `accessoryId`, `type`, and `since`. **Capture is foreground-only**: events are recorded only while Niles is open and in the foreground, and periods without capture appear as explicit `gap` entries — a gap means unobserved time, never a quiet home. Webhook delivery of these events is configured through the staged `create_webhook`/`update_webhook`/`delete_webhook` writes; payloads carry home state only (never the token), deliveries are HMAC-SHA256-signed in `X-Niles-Signature` when a token is configured, and a circuit breaker stops delivery after repeated failures until a human resets it in the queue screen.
 
@@ -127,6 +127,20 @@ Event triggers also accept **significant-time events** — `{significantTime: "s
 - Accessories: `rename_accessory`, `remove_accessory`
 
 **Migrating from the per-type reads:** `get_rooms` / `get_zones` / `get_scenes` / `get_service_groups` / `get_triggers` / `get_homes` still work and will keep working until a versioned removal. Replace them with `search` (to resolve names) and `get_details` (to read one object); `get_details` with no arguments replaces the whole-home slice. Every DEPRECATED description names the unified call that replaces it — per-type writes map one-to-one.
+
+### Multi-gang accessories: the service selector convention
+
+Multi-gang accessories (a 4-button switch, a doorbell with several inputs) expose one service per gang, and the gangs frequently share one name — a Hue dimmer switch carries twelve services all named "Hue dimmer switch". Addressing them by service name alone collapses the gangs. Niles's selector convention has three spellings, accepted wherever a service is targeted (`scene`/`create`/`update` action rows, `write_characteristic`, `rename_service`):
+
+- **`serviceIndex`** (integer, 1-based) — the service's Label Index. The spelling that survives duplicate names; prefer it on any multi-gang accessory. Find indices in `get_details(kind: "accessory", id:)` (each service row carries `serviceIndex`) or `get_rooms(detail: "full")`.
+- **`service`** (string) — the service's id, name, or type. Fine on single-service accessories and unambiguous multi-service ones.
+- *(neither)* — the accessory's primary/first matching service is targeted, as before. On an accessory where several services carry the target characteristic, the review card carries a warning naming every candidate — read it before approving.
+
+Hard rules, applied at staging and re-checked at execution: pass `service` **or** `serviceIndex`, never both; a selector that matches several services **fails naming every candidate** rather than picking one; a selector that matches nothing fails listing what is available. Scene and trigger read-backs carry the resolved gang (`serviceId`, `serviceIndex`) on every action and event row — when restating a scene's actions, pass the same selector spelling you read and the diff stays a no-op instead of moving writes between gangs.
+
+### Display As: documented non-goal
+
+HomeKit's "Display As" renaming (the Home app's room-scoped display name for a service) has **no public write API** — `HMService` exposes only `name` (renamed via `rename_service`), and no Display As write exists anywhere in the HomeKit framework. Niles does not offer it; don't try to emulate it by writing `name`, which changes the service's name everywhere, not one room's display of it.
 
 ## 6. Working with the approval model
 

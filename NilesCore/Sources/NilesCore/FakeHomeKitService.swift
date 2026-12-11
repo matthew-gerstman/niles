@@ -120,8 +120,9 @@ public actor FakeHomeKitService: HomeKitWriting {
         case .setSceneActions(_, let sceneId, let add, let remove):
             let (h, s) = try indexOfScene(id: sceneId)
             graph.homes[h].scenes[s].actions.removeAll { action in remove.contains(SceneActionKey(action: action)) }
+            let home = graph.homes[h]
             let current = graph.homes[h].scenes[s].actions.map(SceneActionKey.init(action:))
-            for spec in add where !current.contains(SceneActionKey(spec: spec)) {
+            for spec in add where !current.contains(SceneActionKey(spec: spec, resolvingIn: home)) {
                 graph.homes[h].scenes[s].actions.append(action(from: spec))
             }
             return nil
@@ -231,8 +232,8 @@ public actor FakeHomeKitService: HomeKitWriting {
                     id: id, name: name, isEnabled: false,
                     linkedSceneIds: sceneId.map { [$0] } ?? [],
                     detail: .event(HomeGraph.Trigger.Detail.EventDetail.reading(
-                        events: events.map(Self.eventRef(from:)),
-                        endEvents: endEvents.isEmpty ? nil : endEvents.map(Self.eventRef(from:)),
+                        events: events.map(eventRef(from:)),
+                        endEvents: endEvents.isEmpty ? nil : endEvents.map(eventRef(from:)),
                         executeOnce: executeOnce,
                         predicate: Self.predicateDescription(events)
                     ))
@@ -257,12 +258,12 @@ public actor FakeHomeKitService: HomeKitWriting {
             // create/arm firewall: isEnabled is never touched here.
             let nextEndEvents: [HomeGraph.EventRef]?
             if let endEvents {
-                nextEndEvents = endEvents.isEmpty ? nil : endEvents.map(Self.eventRef(from:))
+                nextEndEvents = endEvents.isEmpty ? nil : endEvents.map(eventRef(from:))
             } else {
                 nextEndEvents = current.endEvents
             }
             graph.homes[h].triggers[t].detail = .event(HomeGraph.Trigger.Detail.EventDetail.reading(
-                events: events.map(Self.eventRef(from:)),
+                events: events.map(eventRef(from:)),
                 endEvents: nextEndEvents,
                 executeOnce: executeOnce ?? current.executeOnce,
                 predicate: Self.predicateDescription(events)
@@ -335,6 +336,24 @@ public actor FakeHomeKitService: HomeKitWriting {
             _ = try indexOfAccessory(id: accessoryId)
             return nil
 
+        case .renameService(_, let target, let to):
+            let (h, r, a) = try indexOfAccessory(id: target.accessoryId)
+            let services = graph.homes[h].rooms[r].accessories[a].services
+            guard let s = services.firstIndex(where: { $0.id == target.service }) else {
+                throw HomeKitWriteError.objectMissing(
+                    "No service \(target.service) on “\(graph.homes[h].rooms[r].accessories[a].name)”."
+                )
+            }
+            // The device resolver's name check runs at resolution; the fake
+            // re-runs it here so a same-shaped proposal fails identically.
+            if let why = DeviceWriteResolver.nameViolation(to) {
+                throw HomeKitWriteError.invalidOperation(
+                    "Service on “\(graph.homes[h].rooms[r].accessories[a].name)” cannot be renamed to “\(to)”: \(why)."
+                )
+            }
+            graph.homes[h].rooms[r].accessories[a].services[s].name = to
+            return nil
+
         case .removeAccessory(_, let accessoryId):
             let (h, r, a) = try indexOfAccessory(id: accessoryId)
             _ = graph.homes[h].rooms[r].accessories.remove(at: a)
@@ -364,7 +383,8 @@ public actor FakeHomeKitService: HomeKitWriting {
 
         case .writeCharacteristic(_, let spec):
             let (h, r, a, s, c) = try indexOfCharacteristic(
-                accessoryId: spec.accessoryId, service: spec.service, characteristic: spec.characteristic
+                accessoryId: spec.accessoryId, service: spec.service,
+                serviceIndex: spec.serviceIndex, characteristic: spec.characteristic
             )
             let ref = graph.homes[h].rooms[r].accessories[a].services[s].characteristics[c]
             // The same value check the device executor runs at resolution —
@@ -428,16 +448,27 @@ public actor FakeHomeKitService: HomeKitWriting {
 
     /// The characteristic a direct write targets, resolved with the shared
     /// name-or-UUID rule (accessory -> service -> characteristic); the
-    /// indexes route the graph mutation.
+    /// indexes route the graph mutation. The W2 selector narrows first:
+    /// a `serviceIndex` spelling pins the service by Label Index before
+    /// the characteristic is matched, so an index-only write lands on the
+    /// named gang, not whichever service matched first.
     private func indexOfCharacteristic(
-        accessoryId: String, service wanted: String?, characteristic name: String
+        accessoryId: String, service wanted: String?, serviceIndex: Int?, characteristic name: String
     ) throws -> (home: Int, room: Int, accessory: Int, service: Int, characteristic: Int) {
         let (h, r, a) = try indexOfAccessory(id: accessoryId)
         let accessory = graph.homes[h].rooms[r].accessories[a]
-        let services = accessory.services.enumerated().filter { _, service in
+        var services = accessory.services.enumerated().filter { _, service in
             guard let wanted else { return true }
             return service.name.caseInsensitiveCompare(wanted) == .orderedSame
                 || service.serviceType.map { $0.caseInsensitiveCompare(wanted) == .orderedSame } == true
+        }
+        if let serviceIndex {
+            services = services.filter { _, service in service.serviceIndex == serviceIndex }
+            guard !services.isEmpty else {
+                throw HomeKitWriteError.objectMissing(
+                    "Accessory “\(accessory.name)” has no service with service_index \(serviceIndex)."
+                )
+            }
         }
         for (s, service) in services {
             for (c, ref) in service.characteristics.enumerated()
@@ -478,16 +509,26 @@ public actor FakeHomeKitService: HomeKitWriting {
 
     /// Graph projection of a proposed event, mirroring the real adapter's
     /// read shape (HMCharacteristicEvent / HMPresenceEvent /
-    /// HMSignificantTimeEvent / HMDurationEvent).
-    private static func eventRef(from spec: TriggerEventSpec) -> HomeGraph.EventRef {
+    /// HMSignificantTimeEvent / HMDurationEvent). The selector
+    /// read-back (serviceIndex) resolves the watched gang the same way
+    /// the device adapter does.
+    private func eventRef(from spec: TriggerEventSpec) -> HomeGraph.EventRef {
         switch spec {
         case .characteristic(let accessoryId, let characteristic, let value, let op):
+            let service = graph.homes.flatMap(\.rooms).flatMap(\.accessories)
+                .first { $0.id == accessoryId }?.services.first {
+                    $0.characteristics.contains {
+                        $0.type.caseInsensitiveCompare(characteristic) == .orderedSame
+                            || $0.name.map { $0.caseInsensitiveCompare(characteristic) == .orderedSame } == true
+                    }
+                }
             return HomeGraph.EventRef(
                 type: "characteristic",
                 characteristicType: characteristic,
                 valueDescription: value?.rendered,
                 accessoryId: accessoryId,
-                op: op.map { $0.rawValue }
+                op: op.map { $0.rawValue },
+                serviceIndex: service?.serviceIndex
             )
         case .presence(let atHome):
             return HomeGraph.EventRef(
@@ -532,14 +573,36 @@ public actor FakeHomeKitService: HomeKitWriting {
     }
 
     private func action(from spec: SceneActionSpec) -> HomeGraph.SceneAction {
-        let accessoryName = graph.homes
+        let accessory = graph.homes
             .flatMap(\.rooms)
             .flatMap(\.accessories)
-            .first { $0.id == spec.accessoryId }?.name
+            .first { $0.id == spec.accessoryId }
+        // Read-back selector fields: pin the resolved service's id and
+        // Label Index into the row, so a scene JSON round-trip can
+        // re-address the same gang (W2).
+        let resolvedService: HomeGraph.AccessoryService?
+        if let index = spec.serviceIndex {
+            resolvedService = accessory?.services.first { $0.serviceIndex == index }
+        } else if let wanted = spec.service {
+            resolvedService = accessory?.services.first {
+                $0.id.caseInsensitiveCompare(wanted) == .orderedSame
+                    || $0.name.caseInsensitiveCompare(wanted) == .orderedSame
+                    || $0.serviceType.map { $0.caseInsensitiveCompare(wanted) == .orderedSame } == true
+            }
+        } else {
+            resolvedService = accessory?.services.first {
+                $0.characteristics.contains {
+                    $0.type.caseInsensitiveCompare(spec.characteristic) == .orderedSame
+                        || $0.name.map { $0.caseInsensitiveCompare(spec.characteristic) == .orderedSame } == true
+                }
+            }
+        }
         return HomeGraph.SceneAction(
             accessoryId: spec.accessoryId,
-            accessoryName: accessoryName,
+            accessoryName: accessory?.name,
             service: spec.service,
+            serviceId: resolvedService?.id,
+            serviceIndex: resolvedService?.serviceIndex,
             characteristic: spec.characteristic,
             characteristicName: nil,
             valueDescription: spec.value.rendered

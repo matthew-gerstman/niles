@@ -1,0 +1,215 @@
+import Foundation
+
+/// The service selector convention (spec art_nM0AhJg8, W2): one gang of a
+/// multi-gang accessory is addressed by `service_index` (1-based
+/// ServiceLabelIndex), `service_id`, or `service_name` — never collapsed to
+/// "whatever matched first".
+///
+/// The rule is pure and shared by both resolution sites — the planner (over
+/// the home graph, at staging) and the device resolver (over the device
+/// view, at execution) — so a proposal that passes staging must execute,
+/// and one that fails staging fails everywhere (the `valueViolation`
+/// pattern). HomeClaw's hardening rules are adopted verbatim: with a
+/// selector, resolve to exactly that service or fail listing every
+/// candidate; without one on an ambiguous property, keep the first-match
+/// behavior but name every candidate so the warning can reach the card.
+public struct ServiceCandidate: Sendable, Equatable {
+    public struct Characteristic: Sendable, Equatable {
+        /// The HomeKit characteristic type string (a UUID in live data).
+        public var type: String
+        /// The friendly name when known (e.g. "Brightness").
+        public var name: String?
+
+        public init(type: String, name: String?) {
+            self.type = type
+            self.name = name
+        }
+    }
+
+    public var id: String
+    /// The service's current name — frequently identical across the gangs
+    /// of one accessory (the Syracuse dimmer carries twelve services all
+    /// named "Hue dimmer switch"), which is exactly why the index spelling
+    /// exists.
+    public var name: String?
+    public var serviceType: String
+    /// The service's Label Index characteristic value (1-based), or nil
+    /// when the service exposes none — such a service is not
+    /// index-addressable.
+    public var serviceIndex: Int?
+    public var characteristics: [Characteristic]
+
+    public init(
+        id: String, name: String?, serviceType: String,
+        serviceIndex: Int?, characteristics: [Characteristic]
+    ) {
+        self.id = id
+        self.name = name
+        self.serviceType = serviceType
+        self.serviceIndex = serviceIndex
+        self.characteristics = characteristics
+    }
+
+    /// The shared matching rule for a wanted characteristic: type UUID or
+    /// friendly name, case-insensitive — the same rule
+    /// `DeviceWriteResolver.characteristicMatches` runs.
+    public func carries(_ wanted: String) -> Bool {
+        characteristics.contains {
+            $0.type.caseInsensitiveCompare(wanted) == .orderedSame
+                || $0.name.map { $0.caseInsensitiveCompare(wanted) == .orderedSame } == true
+        }
+    }
+
+    /// The shared matching rule for a wanted service spelled as id, name,
+    /// or type — the vocabulary the existing `service` argument documents.
+    public func matches(_ wanted: String) -> Bool {
+        id.caseInsensitiveCompare(wanted) == .orderedSame
+            || name.map { $0.caseInsensitiveCompare(wanted) == .orderedSame } == true
+            || serviceType.caseInsensitiveCompare(wanted) == .orderedSame
+    }
+
+    /// How the candidate reads in errors and warnings — name when it has
+    /// one, the type when it does not, always with its index when indexed.
+    public var label: String {
+        let base = name ?? serviceType
+        return serviceIndex.map { "\(base) (service_index \($0))" } ?? base
+    }
+}
+
+/// The outcome of applying the selector rule to one target.
+public enum ServiceSelection: Sendable, Equatable {
+    /// One service resolved. `ambiguityCandidates` is non-empty when no
+    /// selector was given but several services carry the characteristic —
+    /// the first-match behavior is kept, and the caller emits the
+    /// warning naming every candidate.
+    case resolved(ServiceCandidate, ambiguityCandidates: [ServiceCandidate]?)
+    /// A selector was given but several services match it and carry the
+    /// characteristic — refuse, listing every candidate. Never a silent
+    /// first match: a collapsed gang is the failure W2 exists to prevent.
+    case ambiguous([ServiceCandidate])
+    /// The selector names a service that does not exist (an index no
+    /// service carries, an unknown name/id/type) — the message lists what
+    /// is available.
+    case missing(String)
+    /// The resolved service does not carry the wanted characteristic.
+    case unsupported(String)
+}
+
+public enum ServiceSelectorRule {
+    /// HomeKit's ServiceLabelIndex characteristic type — where a gang's
+    /// 1-based index lives (confirmed on the Syracuse home's Hue dimmer:
+    /// twelve identically-named stateless-programmable-switch services
+    /// carrying Label Index values 1–4).
+    public static let labelIndexType = "000000CB-0000-1000-8000-0026BB765291"
+
+    /// Candidates from the home graph's projection of an accessory's
+    /// services — the planner's (and fake's) view at staging.
+    public static func candidates(from accessory: HomeGraph.Accessory) -> [ServiceCandidate] {
+        accessory.services.map { service in
+            ServiceCandidate(
+                id: service.id,
+                name: service.name,
+                serviceType: service.serviceType ?? "unknown",
+                serviceIndex: service.serviceIndex,
+                characteristics: service.characteristics.map {
+                    .init(type: $0.type, name: $0.name)
+                }
+            )
+        }
+    }
+
+    /// Candidates from the device view's projection — the executor's view
+    /// at resolution time, built fresh from the live manager. Internal:
+    /// `DeviceHomeView` is internal to the module, so this overload
+    /// cannot be, and no external caller needs it.
+    static func candidates(from accessory: DeviceHomeView.Accessory) -> [ServiceCandidate] {
+        accessory.services.map { service in
+            ServiceCandidate(
+                id: service.id,
+                name: service.name,
+                serviceType: service.serviceType,
+                serviceIndex: service.serviceIndex,
+                characteristics: service.characteristics.map {
+                    .init(type: $0.type, name: $0.name)
+                }
+            )
+        }
+    }
+
+    /// Both selector spellings at once is a malformed request — refuse
+    /// rather than guess which wins.
+    public static func select(
+        service: String?, serviceIndex: Int?, characteristic: String,
+        in services: [ServiceCandidate]
+    ) -> ServiceSelection {
+        switch (service, serviceIndex) {
+        case (.some, .some):
+            return .missing(
+                "Pass one service selector, not both — service (id, name, or type) or service_index (1-based ServiceLabelIndex)."
+            )
+        case (.none, .some(let wanted)):
+            let matches = services.filter { $0.serviceIndex == wanted }
+            guard !matches.isEmpty else {
+                return .missing(Self.indexMiss(wanted, services: services))
+            }
+            guard matches.count == 1 else {
+                // Duplicate label indices on one accessory are a fixture of
+                // the accessory's own labeling — refuse rather than pick.
+                return .ambiguous(matches)
+            }
+            let resolved = matches[0]
+            guard resolved.carries(characteristic) else {
+                return .unsupported(
+                    "Service \(resolved.label) does not support \(characteristic)."
+                )
+            }
+            return .resolved(resolved, ambiguityCandidates: nil)
+        case (.some(let wanted), .none):
+            let matching = services.filter { $0.matches(wanted) }
+            guard !matching.isEmpty else {
+                return .missing(
+                    "No service “\(wanted)” on this accessory. Services: "
+                        + Self.labels(services) + "."
+                )
+            }
+            let carrying = matching.filter { $0.carries(characteristic) }
+            switch carrying.count {
+            case 1:
+                return .resolved(carrying[0], ambiguityCandidates: nil)
+            case 0:
+                return .unsupported(
+                    "No service matching “\(wanted)” carries \(characteristic)."
+                )
+            default:
+                return .ambiguous(carrying)
+            }
+        case (.none, .none):
+            let carrying = services.filter { $0.carries(characteristic) }
+            switch carrying.count {
+            case 0:
+                return .unsupported(
+                    "No service on this accessory carries \(characteristic)."
+                )
+            case 1:
+                return .resolved(carrying[0], ambiguityCandidates: nil)
+            default:
+                // Current behavior kept — the first carrier is targeted —
+                // with every candidate named so the card can warn.
+                return .resolved(carrying[0], ambiguityCandidates: carrying)
+            }
+        }
+    }
+
+    private static func labels(_ services: [ServiceCandidate]) -> String {
+        services.map(\.label).joined(separator: ", ")
+    }
+
+    private static func indexMiss(_ wanted: Int, services: [ServiceCandidate]) -> String {
+        let indices = services.compactMap(\.serviceIndex).sorted()
+        guard !indices.isEmpty else {
+            return "No service with service_index \(wanted) — none of this accessory's services exposes a Label Index, so none is index-addressable."
+        }
+        return "No service with service_index \(wanted). Available indices: "
+            + indices.map(String.init).joined(separator: ", ") + "."
+    }
+}

@@ -231,7 +231,7 @@ public enum ResourceRegistry {
         .accessory: [
             "rename", "delete", "rename_accessory", "remove_accessory",
             "identify_accessory", "assign_accessory_to_room",
-            "unblock_accessory", "write_characteristic",
+            "unblock_accessory", "write_characteristic", "rename_service",
         ],
         .sceneExecution: ["execute_scene"],
         .undo: ["create"],

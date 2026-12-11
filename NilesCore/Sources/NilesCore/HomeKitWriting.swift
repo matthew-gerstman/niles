@@ -35,23 +35,59 @@ public enum HomeKitValue: Codable, Sendable, Equatable, Hashable {
 public struct SceneActionSpec: Codable, Sendable, Equatable, Hashable {
     public let accessoryId: String
     public let service: String?
+    /// The W2 selector: 1-based ServiceLabelIndex. When present it wins
+    /// over `service` — the two are never both set (the parse refuses).
+    public let serviceIndex: Int?
     public let characteristic: String
     public let value: HomeKitValue
 
-    public init(accessoryId: String, service: String?, characteristic: String, value: HomeKitValue) {
+    public init(
+        accessoryId: String, service: String?, serviceIndex: Int? = nil,
+        characteristic: String, value: HomeKitValue
+    ) {
         self.accessoryId = accessoryId
         self.service = service
+        self.serviceIndex = serviceIndex
         self.characteristic = characteristic
         self.value = value
+    }
+}
+
+/// The target of a `rename_service` write: one service of one accessory,
+/// addressed by the W2 selector convention. Exactly one selector spelling
+/// is set — the parse refuses both (or neither).
+public struct ServiceRefSpec: Codable, Sendable, Equatable, Hashable {
+    public let accessoryId: String
+    /// Service id, name, or type — the vocabulary the existing `service`
+    /// argument documents.
+    public let service: String?
+    /// 1-based ServiceLabelIndex.
+    public let serviceIndex: Int?
+
+    public init(accessoryId: String, service: String?, serviceIndex: Int?) {
+        self.accessoryId = accessoryId
+        self.service = service
+        self.serviceIndex = serviceIndex
     }
 }
 
 /// The identity of a scene action for diffing: same accessory, service,
 /// characteristic, and target value is the same action, whatever name the
 /// read side rendered for it.
+///
+/// Service identity is canonicalized through `serviceId ?? service`
+/// (W2): a read-back row carries the resolved service id, and a restated
+/// action resolves its selector spelling to the same id, so re-stating a
+/// scene's actions with `serviceIndex` is a no-op diff instead of a
+/// remove-plus-add that would silently move the write between gangs.
+/// Graphs (and staged operations) captured before ids were carried decode
+/// with `serviceId == nil` and fall back to the service spelling.
 public struct SceneActionKey: Codable, Hashable, Sendable {
     public let accessoryId: String?
     public let service: String?
+    /// The resolved service id when known — the canonical service identity.
+    public let serviceId: String?
+    public let serviceIndex: Int?
     public let characteristic: String
     public let valueDescription: String
 
@@ -59,6 +95,38 @@ public struct SceneActionKey: Codable, Hashable, Sendable {
         self.init(
             accessoryId: spec.accessoryId,
             service: spec.service,
+            serviceId: nil,
+            serviceIndex: spec.serviceIndex,
+            characteristic: spec.characteristic,
+            valueDescription: spec.value.rendered
+        )
+    }
+
+    /// The spec's service spelling resolved against the graph — the form
+    /// the diff (and the read-back confirmation) keys on, so a restated
+    /// action matches the row it already produced.
+    public init(spec: SceneActionSpec, resolvingIn home: HomeGraph.Home) {
+        let resolvedId: String?
+        if let index = spec.serviceIndex {
+            resolvedId = home.rooms.flatMap(\.accessories)
+                .first { $0.id == spec.accessoryId }?.services
+                .first { $0.serviceIndex == index }?.id
+        } else if let wanted = spec.service {
+            resolvedId = home.rooms.flatMap(\.accessories)
+                .first { $0.id == spec.accessoryId }?.services
+                .first {
+                    $0.id.caseInsensitiveCompare(wanted) == .orderedSame
+                        || $0.name.caseInsensitiveCompare(wanted) == .orderedSame
+                        || $0.serviceType.map { $0.caseInsensitiveCompare(wanted) == .orderedSame } == true
+                }?.id
+        } else {
+            resolvedId = nil
+        }
+        self.init(
+            accessoryId: spec.accessoryId,
+            service: spec.service,
+            serviceId: resolvedId,
+            serviceIndex: spec.serviceIndex,
             characteristic: spec.characteristic,
             valueDescription: spec.value.rendered
         )
@@ -68,16 +136,57 @@ public struct SceneActionKey: Codable, Hashable, Sendable {
         self.init(
             accessoryId: action.accessoryId,
             service: action.service,
+            serviceId: action.serviceId,
+            serviceIndex: action.serviceIndex,
             characteristic: action.characteristic,
             valueDescription: action.valueDescription
         )
     }
 
-    public init(accessoryId: String?, service: String?, characteristic: String, valueDescription: String) {
+    public init(
+        accessoryId: String?, service: String?, serviceId: String? = nil, serviceIndex: Int? = nil,
+        characteristic: String, valueDescription: String
+    ) {
         self.accessoryId = accessoryId
         self.service = service
+        self.serviceId = serviceId
+        self.serviceIndex = serviceIndex
         self.characteristic = characteristic
         self.valueDescription = valueDescription
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case accessoryId, service, serviceId, serviceIndex, characteristic, valueDescription
+    }
+
+    /// Staged operations serialized before the selector fields existed
+    /// must still decode.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        accessoryId = try container.decodeIfPresent(String.self, forKey: .accessoryId)
+        service = try container.decodeIfPresent(String.self, forKey: .service)
+        serviceId = try container.decodeIfPresent(String.self, forKey: .serviceId)
+        serviceIndex = try container.decodeIfPresent(Int.self, forKey: .serviceIndex)
+        characteristic = try container.decode(String.self, forKey: .characteristic)
+        valueDescription = try container.decode(String.self, forKey: .valueDescription)
+    }
+
+    /// The canonical service identity: the resolved id when known, the
+    /// spelling otherwise.
+    private var canonicalService: String? { serviceId ?? service }
+
+    public static func == (lhs: SceneActionKey, rhs: SceneActionKey) -> Bool {
+        lhs.accessoryId == rhs.accessoryId
+            && lhs.canonicalService?.lowercased() == rhs.canonicalService?.lowercased()
+            && lhs.characteristic == rhs.characteristic
+            && lhs.valueDescription == rhs.valueDescription
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(accessoryId)
+        hasher.combine(canonicalService?.lowercased())
+        hasher.combine(characteristic)
+        hasher.combine(valueDescription)
     }
 }
 
@@ -332,6 +441,11 @@ public enum HomeKitOperation: Codable, Sendable, Equatable, Hashable {
         homeId: String, groupId: String, addServiceIds: [String], removeServiceIds: [String]
     )
     case removeServiceGroup(homeId: String, groupId: String)
+    /// Rename one service of an accessory (`HMService.updateName`) — the
+    /// W2 tool. The target travels as a `ServiceRefSpec` (selector
+    /// convention); resolution pins it to the service id before the write
+    /// runs, and the revert swaps the names back.
+    case renameService(homeId: String, target: ServiceRefSpec, to: String)
     case addTimerTrigger(
         homeId: String, name: String, fireDate: Date, recurrence: [String: Int], sceneId: String?
     )

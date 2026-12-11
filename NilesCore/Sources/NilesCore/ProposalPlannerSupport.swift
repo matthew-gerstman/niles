@@ -319,6 +319,12 @@ extension ProposalPlanner {
     /// one retry. When an accessory exposes no characteristic data the
     /// support check degrades to permissive and the returned card note says
     /// so; a rejection here always precedes a human seeing a card.
+    ///
+    /// W2 selector rule: a `serviceIndex` spelling resolves to exactly one
+    /// index-addressable service or the action is refused naming the
+    /// candidates; a `service` spelling must match at least one service;
+    /// no selector on an ambiguous accessory keeps the first-match target
+    /// but emits a warning naming every candidate (the card carries it).
     static func validate(
         accessories actions: [SceneActionSpec], home: HomeGraph.Home
     ) throws -> [ProposalCardLine] {
@@ -328,6 +334,41 @@ extension ProposalPlanner {
             guard let accessory = accessory(id: action.accessoryId, in: home) else {
                 let error = PlannerError.unknownAccessory(id: action.accessoryId, home: home.name)
                 failures.append("Action \(index + 1): \(error.message)")
+                continue
+            }
+            // W2 selector enforcement (the same rule the executor's
+            // resolution runs): a selector spelling that resolves to
+            // nothing, or to several services, refuses here with the
+            // candidate list; no selector on an ambiguous accessory warns.
+            // The wording is the rule's own — one site per refusal, so
+            // staging and execution can never drift apart.
+            let candidates = ServiceSelectorRule.candidates(from: accessory)
+            let selection = ServiceSelectorRule.select(
+                service: action.service, serviceIndex: action.serviceIndex,
+                characteristic: action.characteristic, in: candidates
+            )
+            switch selection {
+            case .resolved(_, let ambiguityCandidates):
+                if let carrying = ambiguityCandidates {
+                    notes.append(ProposalCardLine(
+                        .note,
+                        "⚠ Action \(index + 1): \(action.characteristic) on “\(accessory.name)” matches \(carrying.count) services — "
+                            + "the first is targeted. Pass serviceIndex to pick a gang. Candidates: "
+                            + carrying.map(\.label).joined(separator: ", ") + "."
+                    ))
+                }
+            case .ambiguous(let carrying):
+                failures.append(
+                    "Action \(index + 1): Service “\(action.service ?? "?")” matches \(carrying.count) services on “\(accessory.name)” "
+                        + "carrying \(action.characteristic) — pass serviceIndex instead. Candidates: "
+                        + carrying.map(\.label).joined(separator: ", ") + "."
+                )
+                continue
+            case .missing(let why):
+                failures.append("Action \(index + 1): \(why)")
+                continue
+            case .unsupported(let why):
+                failures.append("Action \(index + 1): \(why)")
                 continue
             }
             switch capability(characteristic: action.characteristic, service: action.service, in: accessory) {
@@ -373,7 +414,10 @@ extension ProposalPlanner {
     static func describe(action: HomeGraph.SceneAction, home: HomeGraph.Home) -> String {
         let accessory = action.accessoryName ?? action.accessoryId ?? "unknown accessory"
         let label = action.characteristicName ?? action.characteristic
-        return "\(accessory): \(label) → \(action.valueDescription)"
+        // The W2 selector read-back: when the action's gang is known, name
+        // it — identical service names must not read as one service.
+        let service = action.serviceIndex.map { " (service_index \($0))" } ?? ""
+        return "\(accessory)\(service): \(label) → \(action.valueDescription)"
     }
 
     static func accessory(id: String, in home: HomeGraph.Home) -> HomeGraph.Accessory? {

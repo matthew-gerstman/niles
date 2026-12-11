@@ -161,8 +161,27 @@ public actor HomeManagerHomeKitService: HomeKitService {
             id: service.uniqueIdentifier.uuidString,
             name: service.name,
             serviceType: service.serviceType,
+            serviceIndex: Self.labelIndex(of: service),
             characteristics: service.characteristics.map(Self.characteristicRef(from:))
         )
+    }
+
+    /// The service's Label Index characteristic value (1-based) — the W2
+    /// selector convention's `service_index`. Read from the cached
+    /// characteristic value when present; nil when the service exposes no
+    /// Label Index or the read has not populated it (an unhydrated value
+    /// is "unknown", never index 0 — HomeKit indices are 1-based).
+    /// Internal: the write executor and the trigger serialization (same
+    /// module, other files) share it.
+    static func labelIndex(of service: HMService) -> Int? {
+        guard
+            let labelIndex = service.characteristics.first(where: {
+                $0.characteristicType.caseInsensitiveCompare(ServiceSelectorRule.labelIndexType) == .orderedSame
+            }),
+            let value = labelIndex.value,
+            let number = value as? NSNumber
+        else { return nil }
+        return number.intValue >= 1 ? number.intValue : nil
     }
 
     private static func characteristicRef(from characteristic: HMCharacteristic) -> CharacteristicRef {
@@ -203,6 +222,8 @@ public actor HomeManagerHomeKitService: HomeKitService {
             accessoryId: characteristic.service?.accessory?.uniqueIdentifier.uuidString,
             accessoryName: characteristic.service?.accessory?.name,
             service: characteristic.service?.name,
+            serviceId: characteristic.service?.uniqueIdentifier.uuidString,
+            serviceIndex: characteristic.service.map(Self.labelIndex(of:)) ?? nil,
             characteristic: characteristic.characteristicType,
             characteristicName: characteristic.localizedDescription,
             valueDescription: value.map(String.init(describing:)) ?? "nil"
