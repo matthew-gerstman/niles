@@ -320,7 +320,7 @@ import Testing
         #expect(plan.card.contains { $0.kind == .add && $0.text.contains("add action Porch Light") })
         #expect(plan.card.contains { $0.text == "4 existing actions unchanged." })
         #expect(plan.summary == "Update scene “Chill”: 1 action added, 1 action removed, 4 actions unchanged")
-        #expect(plan.entries.map(\.op).sorted { $0.rawValue < $1.rawValue } == [.addMembers, .removeMembers])
+        #expect(plan.entries.map(\.op) == [.removeMembers, .addMembers])
     }
 
     @Test func unchangedSceneActionsThrowNoChange() throws {
@@ -433,7 +433,10 @@ import Testing
 
         let executed = try await store.approve(id: staged.id)
         #expect(executed.state == .executed)
-        #expect(executed.evidence.allSatisfy(\.confirmed))
+        // Hoisted out of `#expect`: the macro's rewrite of a rethrows call
+        // with a closure argument does not compile under Swift 6.
+        let everyRowConfirmed = executed.evidence.allSatisfy { $0.confirmed }
+        #expect(everyRowConfirmed)
         #expect(executed.isCleanlyApplied)
 
         // The home moved one value and kept the other four rows.
@@ -451,6 +454,7 @@ import Testing
         let restored = try await fake.snapshot()
         let restoredScene = try chillScene(restored)
         #expect(restoredScene.actions.count == 5)
-        #expect(restoredScene.actions.allSatisfy { $0.valueDescription == "30" })
+        let everyRowBackTo30 = restoredScene.actions.allSatisfy { $0.valueDescription == "30" }
+        #expect(everyRowBackTo30)
     }
 }
