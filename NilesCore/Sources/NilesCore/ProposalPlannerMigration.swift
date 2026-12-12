@@ -131,7 +131,7 @@ extension ProposalPlanner {
             // scene and diverge the undo).
             let remove = scene.actions
                 .filter { $0.accessoryId == accessoryId }
-                .map(SceneActionKey.init(action:))
+                .map { SceneActionKey(action: $0, resolvingIn: sourceHome) }
             let newActions = scene.actions.map { action -> SceneActionSpec in
                 guard action.accessoryId == accessoryId else {
                     return SceneActionSpec(

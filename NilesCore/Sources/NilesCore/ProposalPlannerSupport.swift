@@ -469,12 +469,90 @@ extension ProposalPlanner {
         return "\(accessory)\(service): \(label) → \(action.valueDescription)"
     }
 
+    /// A value edit on a threshold event the trigger already watches: the same
+    /// accessory and characteristic, a different number.
+    static func describeChange(
+        from before: HomeGraph.EventRef, to after: TriggerEventSpec, home: HomeGraph.Home
+    ) -> ActionChange {
+        let accessory = before.accessoryId.flatMap { accessoryName(of: $0, in: home) }
+            ?? before.accessoryId
+            ?? "an accessory"
+        let label = before.characteristicType.map { characteristicLabel(for: $0, in: home) }
+            ?? "a characteristic"
+        // The operator is identical on both sides of a pair — it is part of the
+        // watch — but it changes what the number means, so a non-equality
+        // comparison is named rather than left to look like a target.
+        let qualifier: String
+        if let op = before.op.flatMap(TriggerOperator.init(rawValue:)), op != .equal {
+            qualifier = " \(op.words)"
+        } else {
+            qualifier = ""
+        }
+        let afterValue: String
+        if case .characteristic(_, _, let value, _) = after, let value {
+            afterValue = displayValue(value.rendered)
+        } else {
+            afterValue = after.description(in: home)
+        }
+        return ActionChange(
+            subject: "\(accessory): \(label)\(qualifier)",
+            before: displayValue(before.valueDescription ?? "?"),
+            after: afterValue
+        )
+    }
+
     static func accessory(id: String, in home: HomeGraph.Home) -> HomeGraph.Accessory? {
         home.rooms.flatMap { $0.accessories }.first { $0.id == id }
     }
 
-    static func accessoryName(of id: String, in home: HomeGraph.Home) -> String? {
-        accessory(id: id, in: home)?.name
+    /// The accessory's name for a spelling that may be an id or the name
+    /// itself — the card speaks names even when the payload spoke ids.
+    static func accessoryName(of spelling: String, in home: HomeGraph.Home) -> String? {
+        home.accessory(spelled: spelling)?.name
+    }
+
+    /// A rendered value as the card shows it: an integral number without the
+    /// trailing ".0" the wire form carries, so a 30 → 40 edit reads as the
+    /// numbers the Home app shows.
+    static func displayValue(_ rendered: String) -> String {
+        guard let number = Double(rendered), number == number.rounded(),
+            let integral = Int(exactly: number)
+        else { return rendered }
+        return String(integral)
+    }
+
+    /// The two halves of a value edit on one scene action: the row it applies
+    /// to (accessory, gang, characteristic) and each side's value.
+    struct ActionChange: Equatable {
+        let subject: String
+        let before: String
+        let after: String
+
+        /// "Living Room Table Lamp: Brightness 30 → 40"
+        var line: String { "\(subject) \(before) → \(after)" }
+        /// "Living Room Table Lamp: Brightness 30"
+        var beforeLine: String { "\(subject) \(before)" }
+        /// "Living Room Table Lamp: Brightness 40"
+        var afterLine: String { "\(subject) \(after)" }
+    }
+
+    /// A value edit on an action the scene already holds. The row is described
+    /// from the read-back — its names, its gang, its value as the home renders
+    /// it — so the card speaks the home's vocabulary, not the payload's
+    /// spelling.
+    static func describeChange(
+        from before: HomeGraph.SceneAction, to after: SceneActionSpec, home: HomeGraph.Home
+    ) -> ActionChange {
+        let accessory = before.accessoryName
+            ?? accessoryName(of: after.accessoryId, in: home)
+            ?? after.accessoryId
+        let label = before.characteristicName ?? characteristicLabel(for: before.characteristic, in: home)
+        let gang = before.serviceIndex.map { " (service_index \($0))" } ?? ""
+        return ActionChange(
+            subject: "\(accessory)\(gang): \(label)",
+            before: displayValue(before.valueDescription),
+            after: displayValue(after.value.rendered)
+        )
     }
 
     /// Borrow a human label for a characteristic type from any scene action in
@@ -482,7 +560,7 @@ extension ProposalPlanner {
     /// string itself. Display-only — proposals are keyed by type.
     static func characteristicLabel(for type: String, in home: HomeGraph.Home) -> String {
         for scene in home.scenes {
-            for action in scene.actions where action.characteristic == type {
+            for action in scene.actions where action.characteristic.caseInsensitiveCompare(type) == .orderedSame {
                 if let name = action.characteristicName { return name }
             }
         }
