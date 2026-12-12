@@ -60,6 +60,7 @@ final class NilesMenubarApp: NSObject, UIApplicationDelegate {
     /// the host never links its symbols, it only `NSObjectProtocol`-messages
     /// the instance the bundle hands back.
     private var bridge: NSObject?
+    private var bridgeDelegate: BridgeDelegate?
 
     func application(
         _ application: UIApplication,
@@ -103,6 +104,7 @@ final class NilesMenubarApp: NSObject, UIApplicationDelegate {
     /// approval surface, and a degraded surface beats a dead process.
     @MainActor
     private func setUpBridge() {
+        Self.sharedHost = self
         let pluginsURL = Bundle.main.bundleURL
             .appendingPathComponent("Contents/PlugIns")
             .appendingPathComponent("NilesMenubarBridge.bundle")
@@ -116,33 +118,103 @@ final class NilesMenubarApp: NSObject, UIApplicationDelegate {
         }
         let controller = cls.init()
         bridge = controller
-        let content = UIHostingController(rootView: MenubarQueueView(store: Self.store))
-        let setContent = NSSelectorFromString("setContent:")
-        if controller.responds(to: setContent) {
-            controller.perform(setContent, with: content)
+        let delegate = BridgeDelegate()
+        bridgeDelegate = delegate
+        // The bridge renders snapshots (plain values only) and calls back
+        // into BridgeDelegate — a UIHostingController cannot cross the
+        // bundle boundary (see StatusItemController's header).
+        let setDelegate = NSSelectorFromString("setDelegate:")
+        if controller.responds(to: setDelegate) {
+            controller.perform(setDelegate, with: delegate)
         }
         let start = NSSelectorFromString("start")
         if controller.responds(to: start) {
             controller.perform(start)
         }
-        observeQueueCount()
-        let setCount = NSSelectorFromString("setCount:")
-        if controller.responds(to: setCount) {
-            controller.perform(setCount, with: Self.store.queue.pendingProposals.count)
+        observeQueue()
+        pushSnapshot()
+        pushCount()
+    }
+
+    /// The bridge's decision handler: routes every popover button through
+    /// the same store calls the original SwiftUI view made, then re-pushes
+    /// the snapshot. Called on the main thread (AppKit action context).
+    @MainActor
+    private final class BridgeDelegate: NSObject {
+        @objc func nilesApprove(_ rawID: NSString) {
+            NilesMenubarApp.store.queue.approve(rawID as String)
+            pushAfterDecision()
+        }
+
+        @objc func nilesDeny(_ rawID: NSString) {
+            NilesMenubarApp.store.queue.deny(rawID as String)
+            pushAfterDecision()
+        }
+
+        @objc func nilesUndo(_ rawID: NSString) {
+            NilesMenubarApp.store.queue.undo(rawID as String)
+            pushAfterDecision()
+        }
+
+        @objc func nilesApproveAll() {
+            NilesMenubarApp.store.queue.approveAll()
+            pushAfterDecision()
+        }
+
+        @objc func nilesDenyAll() {
+            NilesMenubarApp.store.queue.denyAll()
+            pushAfterDecision()
+        }
+
+        @objc func nilesUndoAll() {
+            for id in NilesMenubarApp.store.queue.lastBulkOutcome?.appliedIds ?? [] {
+                NilesMenubarApp.store.queue.undo(id)
+            }
+            NilesMenubarApp.store.queue.clearBulkOutcome()
+            pushAfterDecision()
+        }
+
+        @objc func nilesSetServing(_ raw: NSNumber) {
+            NilesMenubarApp.store.dashboard.setServerRunning(raw.boolValue)
+            pushAfterDecision()
+        }
+
+        private func pushAfterDecision() {
+            NilesMenubarApp.sharedHost?.pushAll()
+        }
+    }
+
+    private static weak var sharedHost: NilesMenubarApp?
+
+    @MainActor
+    private func observeQueue() {
+        let store = Self.store
+        withObservationTracking {
+            _ = store.queue.pendingProposals
+            _ = store.queue.lastBulkOutcome
+            _ = store.queue.decisionsInFlight
+            _ = store.queue.decisionFailures
+            _ = store.queue.undoStates
+            _ = store.queue.isApprovingAll
+            _ = store.dashboard.serverIsRunning
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.pushAll()
+                self?.observeQueue()
+            }
         }
     }
 
     @MainActor
-    private func observeQueueCount() {
-        let store = Self.store
-        withObservationTracking {
-            _ = store.queue.pendingProposals.count
-        } onChange: { [weak self] in
-            Task { @MainActor in
-                self?.pushCount()
-                self?.observeQueueCount()
-            }
-        }
+    private func pushAll() {
+        pushSnapshot()
+        pushCount()
+    }
+
+    @MainActor
+    private func pushSnapshot() {
+        guard let bridge, bridge.responds(to: NSSelectorFromString("setSnapshot:")) else { return }
+        bridge.perform(NSSelectorFromString("setSnapshot:"), with: MenubarQueueSnapshot.build(store: Self.store))
     }
 
     @MainActor
