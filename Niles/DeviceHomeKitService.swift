@@ -7,7 +7,10 @@ import NilesCore
 /// the `HMHomeManager` and executes approved operations against it through
 /// the resolver + continuation executor (spec: write execution).
 struct DeviceHomeKitService: HomeKitWriting {
-    private let reader = HomeManagerHomeKitService()
+    // `var` rather than `let`: the webhookStore initializer replaces the
+    // default-constructed reader, and Swift forbids initializing a `let`
+    // property twice.
+    private var reader = HomeManagerHomeKitService()
 
     init() {}
 

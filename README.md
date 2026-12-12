@@ -49,6 +49,25 @@ xcodebuild test -project Niles.xcodeproj -scheme Niles \
 
 CI runs the same generate → build → test on every pull request.
 
+## Mac Catalyst menubar app
+
+W6 (the approval queue in the menu bar) is a Mac Catalyst target in the same
+project. It is an **approval surface and nothing more**: it renders proposals
+the NilesCore pipeline staged, routes every decision through the same stores
+the iPhone uses, and stages nothing on its own. Each Niles instance is
+device-local — the Mac menubar app is its own instance with its own queue;
+there is no sync with the iPhone.
+
+```sh
+xcodebuild build -project Niles.xcodeproj -scheme NilesMenubar \
+  -destination 'platform=macOS,variant=Mac Catalyst' \
+  -derivedDataPath .build/DerivedData -allowProvisioningUpdates
+```
+
+Provisioning rides the existing `com.gerstman.niles` App ID with the HomeKit
+entitlement (`NilesMenubar/NilesMenubar.entitlements`). `LSUIElement` keeps
+the app out of the Dock — it lives in the menu bar.
+
 ## License
 
 Niles is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE). You may freely fork, modify, use, and redistribute it for any noncommercial purpose — including distributing it free of charge through the App Store. You may not sell it. See [LICENSE](LICENSE) for the full terms.

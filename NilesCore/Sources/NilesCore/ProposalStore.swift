@@ -752,12 +752,29 @@ public actor ProposalStore {
     @discardableResult
     public func approveAll() async throws -> [Proposal] {
         expireSweep()
-        let ids = proposals.filter { $0.state == .staged }.map(\.id)
+        let ids = proposals.filter { $0.state == .staged }.map { $0.id }
         var executed: [Proposal] = []
         for id in ids {
             executed.append(try await approve(id: id))
         }
         return executed
+    }
+
+    /// Denies every staged proposal immediately — the bulk path's other
+    /// half. Denial never executes anything: each denial is terminal, the
+    /// home is untouched, and the returned envelopes record the terminal
+    /// states in staged order. The menubar popover's Deny All wraps this;
+    /// like Approve All it is a bulk decision, not a bypass — every denial
+    /// is visible on the queue afterwards.
+    @discardableResult
+    public func denyAll() async throws -> [Proposal] {
+        expireSweep()
+        let ids = proposals.filter { $0.state == .staged }.map { $0.id }
+        var denied: [Proposal] = []
+        for id in ids {
+            denied.append(try await deny(id: id))
+        }
+        return denied
     }
 
     /// The delete operations — a revert containing any of these is itself

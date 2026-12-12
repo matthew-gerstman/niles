@@ -34,9 +34,17 @@ public final class LiveQueueStore: QueueViewModel, ActivityViewModel {
     public private(set) var decisionFailures: [String: String] = [:]
     /// The activity timeline as of the last refresh, oldest first.
     public private(set) var activityEvents: [ActivityEvent] = []
-    /// True from the Approve-all tap until the whole batch settles — the
-    /// batch button shows progress and cannot re-enter.
-    public private(set) var isApprovingAll = false
+    /// True from a bulk tap (Approve All / Deny All) until the whole batch
+    /// settles — the batch button shows progress and cannot re-enter.
+    /// `isApprovingAll` keeps its name as the view-facing alias (the phone
+    /// screens and the W6 menubar popover read it).
+    public private(set) var isBulkDeciding = false
+    public var isApprovingAll: Bool { isBulkDeciding }
+    /// What the last bulk approve produced (the menubar popover's partial-
+    /// failure banner source). Cleared when a new staged proposal arrives
+    /// — the banner describes the last run, and a new arrival means the
+    /// queue has moved on — or when the next bulk run supersedes it.
+    public private(set) var lastBulkOutcome: MenubarBulkOutcome?
     /// Undo bookkeeping (Queue): per-row divergences recorded from the
     /// store's typed `undoConflict`, rows the store refused with
     /// `notRevertable`, and taps whose revert is still running. All
@@ -381,7 +389,7 @@ public final class LiveQueueStore: QueueViewModel, ActivityViewModel {
             logger.error("Cannot approve all: no proposal store")
             return
         }
-        let stagedIds = beginApproveAllBatch()
+        let stagedIds = beginBulkBatch(.approving)
         guard !stagedIds.isEmpty else { return }
         Task { await approveAllBatch(on: store, clearing: stagedIds) }
     }
@@ -393,7 +401,7 @@ public final class LiveQueueStore: QueueViewModel, ActivityViewModel {
             logger.error("Cannot approve all: no proposal store")
             return
         }
-        let stagedIds = beginApproveAllBatch()
+        let stagedIds = beginBulkBatch(.approving)
         guard !stagedIds.isEmpty else { return }
         await approveAllBatch(on: store, clearing: stagedIds)
     }
@@ -404,13 +412,13 @@ public final class LiveQueueStore: QueueViewModel, ActivityViewModel {
     /// fires for the whole batch, and the button cannot re-enter while the
     /// batch runs. Returns the staged ids whose chips must settle.
     @discardableResult
-    private func beginApproveAllBatch() -> [String] {
-        let stagedIds = proposals.filter(\.isPending).map(\.id)
+    private func beginBulkBatch(_ decision: ProposalDecision) -> [String] {
+        let stagedIds = proposals.filter { $0.isPending }.map { $0.id }
         guard !stagedIds.isEmpty else { return stagedIds }
         for id in stagedIds {
-            decisionsInFlight[id] = .approving
+            decisionsInFlight[id] = decision
         }
-        isApprovingAll = true
+        isBulkDeciding = true
 #if os(iOS)
         let haptic = UINotificationFeedbackGenerator()
         haptic.prepare()
@@ -420,9 +428,13 @@ public final class LiveQueueStore: QueueViewModel, ActivityViewModel {
     }
 
     private func approveAllBatch(on store: ProposalStore, clearing stagedIds: [String]) async {
-        defer { isApprovingAll = false }
+        defer { isBulkDeciding = false }
         do {
             let executed = try await store.approveAll()
+            // One audit entry per proposal, and the menubar popover's
+            // partial-failure banner source: what applied, what failed,
+            // each with its verification state.
+            lastBulkOutcome = MenubarBulkOutcome(bulkResults: executed)
             for proposal in executed {
                 await appendActivity(
                     .decided,
@@ -437,6 +449,60 @@ public final class LiveQueueStore: QueueViewModel, ActivityViewModel {
         }
         await root?.refresh()
         // Settled: the refreshed states are authoritative.
+        for id in stagedIds {
+            decisionsInFlight[id] = nil
+        }
+    }
+
+    // MARK: - Deny all
+
+    /// Denies every staged proposal — the popover's Deny All. Nothing ever
+    /// executes: each denial is terminal, one audit entry lands per
+    /// proposal, and the home is untouched either way.
+    public func denyAll() {
+        guard let store = coordinator.proposalStore else {
+            logger.error("Cannot deny all: no proposal store")
+            return
+        }
+        let stagedIds = beginBulkBatch(.denying)
+        guard !stagedIds.isEmpty else { return }
+        Task { await denyAllBatch(on: store, clearing: stagedIds) }
+    }
+
+    /// Awaitable batch path — what the menubar tests await directly.
+    public func denyAllAndWait() async {
+        guard let store = coordinator.proposalStore else {
+            logger.error("Cannot deny all: no proposal store")
+            return
+        }
+        let stagedIds = beginBulkBatch(.denying)
+        guard !stagedIds.isEmpty else { return }
+        await denyAllBatch(on: store, clearing: stagedIds)
+    }
+
+    /// Dismisses the partial-failure banner — the popover's action after
+    /// Undo-all has restored the applied steps.
+    public func clearBulkOutcome() {
+        lastBulkOutcome = nil
+    }
+
+    private func denyAllBatch(on store: ProposalStore, clearing stagedIds: [String]) async {
+        defer { isBulkDeciding = false }
+        do {
+            let denied = try await store.denyAll()
+            for proposal in denied {
+                await appendActivity(
+                    .decided,
+                    proposalId: proposal.id,
+                    title: proposals.first { $0.id == proposal.id }?.title ?? proposal.id,
+                    agentName: root?.agentName(for: proposal.id),
+                    decision: "denied"
+                )
+            }
+        } catch {
+            logger.error("Deny all failed: \(String(describing: error))")
+        }
+        await root?.refresh()
         for id in stagedIds {
             decisionsInFlight[id] = nil
         }
@@ -472,8 +538,16 @@ public final class LiveQueueStore: QueueViewModel, ActivityViewModel {
 
     // MARK: - Poll fan-out (called only by LiveNilesStore.refresh)
 
-    /// The refreshed queue rows, mapped by the composition root.
+    /// The refreshed queue rows, mapped by the composition root. A staged
+    /// proposal the queue has not seen before clears the last bulk
+    /// outcome: the partial-failure banner describes the previous run, and
+    /// a new arrival means the queue moved on.
     public func applyProposals(_ refreshed: [NilesProposal]) {
+        let knownIds = Set(proposals.map { $0.id })
+        if lastBulkOutcome != nil,
+            refreshed.contains(where: { $0.isPending && !knownIds.contains($0.id) }) {
+            lastBulkOutcome = nil
+        }
         proposals = refreshed
     }
 

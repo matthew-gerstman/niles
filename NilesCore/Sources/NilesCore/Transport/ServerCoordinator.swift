@@ -10,6 +10,15 @@ import Observation
 @Observable
 public final class ServerCoordinator {
 
+    /// Who can reach the server while it runs — passed through to the
+    /// listener, and also deciding the trust surface: `.thisDeviceOnly`
+    /// drops the bearer gate and the pairing exchange entirely, since the
+    /// loopback binding is the credential.
+    public enum Scope: Equatable, Sendable {
+        case localNetwork
+        case thisDeviceOnly
+    }
+
     public enum Status: Equatable {
         case stopped
         case running(port: UInt16)
@@ -19,6 +28,7 @@ public final class ServerCoordinator {
     public private(set) var status: Status = .stopped
 
     private let port: UInt16
+    private let scope: Scope
     private let tokenStore: any TokenStoring
     private var server: LANServer?
     /// The gateway the current server serves through, if any — the live source
@@ -39,6 +49,7 @@ public final class ServerCoordinator {
 
     nonisolated public init(
         port: UInt16 = LANServer.defaultPort,
+        scope: Scope = .localNetwork,
         tokenStore: any TokenStoring = KeychainTokenStore(),
         homeKitService: (any HomeKitWriting)? = nil,
         pairingCodes: PairingCodeManager = PairingCodeManager(),
@@ -47,6 +58,7 @@ public final class ServerCoordinator {
         webhookTokens: (any WebhookTokenStoring)? = nil
     ) {
         self.port = port
+        self.scope = scope
         self.tokenStore = tokenStore
         self.pairingCodes = pairingCodes
         self.proposalStore = homeKitService.map {
@@ -70,42 +82,71 @@ public final class ServerCoordinator {
         // loaded, so the queue reflects the live home from the first read.
         await proposalStore?.revalidateAtLaunch()
         do {
-            // Bootstrap the credential set (fresh installs have no Keychain
-            // items yet); the gate itself re-reads the live set on every
+            // Device-only serving needs no credentials — the loopback binding
+            // is the trust boundary — so the Keychain is untouched in that
+            // mode. LAN serving bootstraps the credential set (fresh installs
+            // have no items yet); the gate re-reads the live set on every
             // request, so issuing and revoking tokens takes effect without a
             // restart.
-            _ = try tokenStore.loadOrCreate()
+            var tokenProvider: (@Sendable () throws -> [String])?
             let store = tokenStore
-            let tokenProvider: @Sendable () throws -> [String] = {
-                try store.listAgents().map(\.token)
+            if scope == .localNetwork {
+                _ = try tokenStore.loadOrCreate()
+                tokenProvider = {
+                    try store.listAgents().map(\.token)
+                }
             }
             let gateway: MCPGateway
             // Sessions record which paired agent created them, so revocation
-            // can close the agent's live session along with its token.
-            let tokenIdentity: MCPGateway.TokenIdentity = { token in
-                try? store.listAgents().first(where: { $0.token == token })?.id
-            }
-            if let proposalStore {
+            // can close the agent's live session along with its token. In
+            // device-only mode there are no paired agents: the gateway runs
+            // with the token-free default pipeline and no auth gate, and
+            // sessions simply have no revocable identity.
+            if let tokenProvider {
+                let tokenIdentity: MCPGateway.TokenIdentity = { token in
+                    try? store.listAgents().first(where: { $0.token == token })?.id
+                }
+                if let proposalStore {
+                    gateway = MCPGateway(
+                        serverFactory: NilesServerFactory.makeFactory(store: proposalStore),
+                        validationPipeline: NilesValidationPipeline(tokenProvider: tokenProvider),
+                        auth: BearerTokenAuthMiddleware(tokenProvider: tokenProvider),
+                        tokenIdentity: tokenIdentity
+                    )
+                } else {
+                    // No service injected yet — serving with the empty default
+                    // tool surface (the pre-tools behavior) rather than crashing.
+                    gateway = MCPGateway(
+                        validationPipeline: NilesValidationPipeline(tokenProvider: tokenProvider),
+                        auth: BearerTokenAuthMiddleware(tokenProvider: tokenProvider),
+                        tokenIdentity: tokenIdentity
+                    )
+                }
+            } else if let proposalStore {
                 gateway = MCPGateway(
                     serverFactory: NilesServerFactory.makeFactory(store: proposalStore),
-                    validationPipeline: NilesValidationPipeline(tokenProvider: tokenProvider),
-                    auth: BearerTokenAuthMiddleware(tokenProvider: tokenProvider),
-                    tokenIdentity: tokenIdentity
+                    validationPipeline: MCPGateway.defaultValidationPipeline,
+                    auth: nil,
+                    tokenIdentity: nil
                 )
             } else {
-                // No service injected yet — serving with the empty default
-                // tool surface (the pre-tools behavior) rather than crashing.
                 gateway = MCPGateway(
-                    validationPipeline: NilesValidationPipeline(tokenProvider: tokenProvider),
-                    auth: BearerTokenAuthMiddleware(tokenProvider: tokenProvider),
-                    tokenIdentity: tokenIdentity
+                    validationPipeline: MCPGateway.defaultValidationPipeline,
+                    auth: nil,
+                    tokenIdentity: nil
                 )
             }
             // The pairing exchange answers on the same listener, routed ahead
-            // of the gateway's auth gate by the connection runner. The shared
-            // code manager means a Settings-minted code is exchangeable live.
-            let pairing = PairingService(codes: pairingCodes, tokens: tokenStore)
-            let server = LANServer(gateway: gateway, pairingService: pairing, port: port)
+            // of the gateway's auth gate by the connection runner — LAN serving
+            // only. Device-only mode passes nil: `/pairing` is not a route at
+            // all, and no shared code manager sits behind it.
+            let pairing = scope == .localNetwork ? PairingService(codes: pairingCodes, tokens: tokenStore) : nil
+            let server = LANServer(
+                gateway: gateway,
+                pairingService: pairing,
+                port: port,
+                scope: scope == .localNetwork ? .localNetwork : .thisDeviceOnly
+            )
             try await server.start()
             self.server = server
             self.gateway = gateway
