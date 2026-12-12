@@ -123,26 +123,82 @@ extension ProposalPlanner {
         // Diff the declarative list against the current events, matched by
         // canonical identity — the same name-or-UUID rule everywhere else, so
         // the card's diff, the executor, and the read-back agree.
-        let currentKeys = currentEvents.map { $0.canonicalKey(in: home) }
-        let targetKeys = events.map { $0.canonicalKey(in: home) }
-        let removals = zip(currentEvents, currentKeys).filter { !targetKeys.contains($0.1) }
-        let additions = zip(events, targetKeys).filter { !currentKeys.contains($0.1) }
-        let eventsChanged = !additions.isEmpty || !removals.isEmpty
+        struct Current {
+            let event: HomeGraph.EventRef
+            let key: CanonicalTriggerEvent
+        }
+        struct Target {
+            let spec: TriggerEventSpec
+            let key: CanonicalTriggerEvent
+        }
+        let currentRows = currentEvents.map { Current(event: $0, key: $0.canonicalKey(in: home)) }
+        let targetRows = events.map { Target(spec: $0, key: $0.canonicalKey(in: home)) }
+        let currentKeys = currentRows.map(\.key)
+        let targetKeys = targetRows.map(\.key)
+
+        // Same watch, different threshold: one edit, not a removed event plus
+        // an added one. Presence, significant-time and duration events carry
+        // their meaning in the value, so they never pair.
+        enum PairSlot: Hashable {
+            case threshold(CanonicalTriggerEventSubject)
+            /// Not pairable — tagged with its side so it can never match.
+            case removed(Int)
+            case added(Int)
+        }
+        struct Row {
+            let event: HomeGraph.EventRef
+            let key: CanonicalTriggerEvent
+            let slot: PairSlot
+        }
+        struct Addition {
+            let spec: TriggerEventSpec
+            let key: CanonicalTriggerEvent
+            let slot: PairSlot
+        }
+        let removalRows = currentRows.filter { !targetKeys.contains($0.key) }.enumerated().map { index, row in
+            Row(
+                event: row.event, key: row.key,
+                slot: row.key.thresholdSubject.map(PairSlot.threshold) ?? .removed(index)
+            )
+        }
+        let additionRows = targetRows.filter { !currentKeys.contains($0.key) }.enumerated().map { index, row in
+            Addition(
+                spec: row.spec, key: row.key,
+                slot: row.key.thresholdSubject.map(PairSlot.threshold) ?? .added(index)
+            )
+        }
+        let net = ProposalNetChange.diff(
+            removals: removalRows,
+            additions: additionRows,
+            removalIdentity: { $0.slot },
+            additionIdentity: { $0.slot }
+        )
+        let eventsChanged = !net.changed.isEmpty || !net.added.isEmpty || !net.removed.isEmpty
         let sceneChanged = sceneId.map { id in !trigger.linkedSceneIds.contains(id) } ?? false
         if !eventsChanged, !sceneChanged, endEvents == nil, recurrences == nil, executeOnce == nil {
             throw PlannerError.noChange("event trigger “\(trigger.name)” already watches exactly these events.")
         }
 
+        let unchanged = currentRows.count - net.removed.count - net.changed.count
         let accessoryName = { (ref: HomeGraph.EventRef) -> String in
             ref.accessoryId.flatMap { accessory(id: $0, in: home)?.name } ?? ref.accessoryId ?? "an accessory"
         }
         var card: [ProposalCardLine] =
-            removals.map {
-                ProposalCardLine(.remove, "“\(trigger.name)” · remove event — \(describe(event: $0.0, accessoryName: accessoryName($0.0)))")
+            net.changed.map { change in
+                let described = describeChange(from: change.before.event, to: change.after.spec, home: home)
+                return ProposalCardLine(.plain, "“\(trigger.name)” · \(described.line)")
             }
-            + additions.map {
-                ProposalCardLine(.add, "“\(trigger.name)” · add event — fires \($0.0.description(in: home))")
+            + net.removed.map {
+                ProposalCardLine(.remove, "“\(trigger.name)” · remove event — \(describe(event: $0.event, accessoryName: accessoryName($0.event)))")
             }
+            + net.added.map {
+                ProposalCardLine(.add, "“\(trigger.name)” · add event — fires \($0.spec.description(in: home))")
+            }
+        if unchanged > 0 {
+            card.append(ProposalCardLine(
+                .plain, ProposalNetSummary.unchangedLine(unchanged, singular: "event", plural: "events")
+            ))
+        }
         if let endEvents {
             if endEvents.isEmpty {
                 card.append(ProposalCardLine(.remove, "“\(trigger.name)” · end events cleared"))
@@ -180,14 +236,21 @@ extension ProposalPlanner {
 
         let triggerRef = ProposalObjectRef(kind: .trigger, id: trigger.id, name: trigger.name)
         var entries: [ProposalDiffEntry] =
-            removals.map {
-                ProposalDiffEntry(
-                    object: triggerRef, op: .removeMembers,
-                    before: describe(event: $0.0, accessoryName: accessoryName($0.0)), after: nil
+            net.changed.map { change in
+                let described = describeChange(from: change.before.event, to: change.after.spec, home: home)
+                return ProposalDiffEntry(
+                    object: triggerRef, op: .update,
+                    before: described.beforeLine, after: described.afterLine
                 )
             }
-            + additions.map {
-                ProposalDiffEntry(object: triggerRef, op: .addMembers, before: nil, after: $0.0.description(in: home))
+            + net.removed.map {
+                ProposalDiffEntry(
+                    object: triggerRef, op: .removeMembers,
+                    before: describe(event: $0.event, accessoryName: accessoryName($0.event)), after: nil
+                )
+            }
+            + net.added.map {
+                ProposalDiffEntry(object: triggerRef, op: .addMembers, before: nil, after: $0.spec.description(in: home))
             }
         if entries.isEmpty {
             // Field-only edits (executeOnce, recurrences, scene) still record
@@ -195,10 +258,18 @@ extension ProposalPlanner {
             entries = [ProposalDiffEntry(object: triggerRef, op: .update, before: nil, after: "contents updated")]
         }
 
+        let summaryParts = eventsChanged
+            ? ProposalNetSummary.parts(
+                changed: net.changed.count, added: net.added.count, removed: net.removed.count,
+                unchanged: unchanged, singular: "event", plural: "events"
+            )
+            : []
         return Plan(
             tool: "update_event_trigger",
             title: "Update event trigger “\(trigger.name)”",
-            summary: "Update event trigger “\(trigger.name)” events (\(additions.count) added, \(removals.count) removed)",
+            summary: summaryParts.isEmpty
+                ? "Update event trigger “\(trigger.name)” settings"
+                : "Update event trigger “\(trigger.name)”: " + summaryParts.joined(separator: ", "),
             isDestructive: false,
             operations: [.updateEventTrigger(
                 homeId: home.id, triggerId: trigger.id, events: events,

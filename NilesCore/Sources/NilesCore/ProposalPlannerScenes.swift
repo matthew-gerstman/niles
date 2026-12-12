@@ -39,55 +39,96 @@ extension ProposalPlanner {
         let (home, scene) = try self.scene(id: sceneId, in: graph)
         let capabilityNotes = try validate(accessories: actions, home: home)
 
-        let currentKeys = scene.actions.map(SceneActionKey.init(action:))
-        // Specs resolve their selector spelling to the graph's service id
-        // before diffing — a restated action (same gang, same value) is a
-        // no-op, not a remove-plus-add that would move the write between
-        // gangs of a multi-gang accessory.
-        let targetKeys = actions.map { SceneActionKey(spec: $0, resolvingIn: home) }
-        let additions = actions.filter { spec in !currentKeys.contains(SceneActionKey(spec: spec, resolvingIn: home)) }
-        let removals = scene.actions.filter { action in !targetKeys.contains(SceneActionKey(action: action)) }
-        if additions.isEmpty && removals.isEmpty {
+        // Both sides key through ONE canonical identity: the accessory by id
+        // or unique name, the service gang by its resolved id, the
+        // characteristic by type UUID or friendly name, the value by
+        // magnitude. A row the agent restated from its own read is therefore
+        // the row the scene already holds — not a fresh action that turns a
+        // restatement into a remove plus an add for every line.
+        struct Current {
+            let action: HomeGraph.SceneAction
+            let key: SceneActionKey
+        }
+        struct Target {
+            let spec: SceneActionSpec
+            let key: SceneActionKey
+        }
+        let current = scene.actions.map {
+            Current(action: $0, key: SceneActionKey(action: $0, resolvingIn: home))
+        }
+        let target = actions.map {
+            Target(spec: $0, key: SceneActionKey(spec: $0, resolvingIn: home))
+        }
+        let currentKeys = current.map(\.key)
+        let targetKeys = target.map(\.key)
+
+        // A removal and an addition on the same accessory, gang and
+        // characteristic are one value edit, shown before → after.
+        let net = ProposalNetChange.diff(
+            removals: current.filter { !targetKeys.contains($0.key) },
+            additions: target.filter { !currentKeys.contains($0.key) },
+            removalIdentity: { SceneActionSubject($0.key) },
+            additionIdentity: { SceneActionSubject($0.key) }
+        )
+        guard !net.changed.isEmpty || !net.added.isEmpty || !net.removed.isEmpty else {
             throw PlannerError.noChange("scene “\(scene.name)” already has exactly these actions.")
         }
 
+        let unchanged = current.count - net.removed.count - net.changed.count
         let sceneRef = ProposalObjectRef(kind: .scene, id: scene.id, name: scene.name)
+        let changes = net.changed.map { change in
+            describeChange(from: change.before.action, to: change.after.spec, home: home)
+        }
         let entries: [ProposalDiffEntry] =
-            removals.map { action in
+            changes.map { change in
                 ProposalDiffEntry(
-                    object: sceneRef, op: .removeMembers,
-                    before: describe(action: action, home: home), after: nil
+                    object: sceneRef, op: .update,
+                    before: change.beforeLine, after: change.afterLine
                 )
             }
-            + additions.map { spec in
+            + net.removed.map { row in
+                ProposalDiffEntry(
+                    object: sceneRef, op: .removeMembers,
+                    before: describe(action: row.action, home: home), after: nil
+                )
+            }
+            + net.added.map { row in
                 ProposalDiffEntry(
                     object: sceneRef, op: .addMembers,
-                    before: nil, after: describe(spec: spec, home: home)
+                    before: nil, after: describe(spec: row.spec, home: home)
                 )
             }
 
         var card: [ProposalCardLine] =
-            removals.map { action in
-                ProposalCardLine(.remove, "“\(scene.name)” · remove action \(describe(action: action, home: home))")
+            changes.map { ProposalCardLine(.plain, "“\(scene.name)” · \($0.line)") }
+            + net.removed.map { row in
+                ProposalCardLine(.remove, "“\(scene.name)” · remove action \(describe(action: row.action, home: home))")
             }
-            + additions.map { spec in
-                ProposalCardLine(.add, "“\(scene.name)” · add action \(describe(spec: spec, home: home))")
+            + net.added.map { row in
+                ProposalCardLine(.add, "“\(scene.name)” · add action \(describe(spec: row.spec, home: home))")
             }
-        let unchanged = scene.actions.count - removals.count
         if unchanged > 0 {
-            let noun = unchanged == 1 ? "action" : "actions"
-            card.append(ProposalCardLine(.plain, "\(unchanged) existing \(noun) unchanged."))
+            card.append(ProposalCardLine(
+                .plain, ProposalNetSummary.unchangedLine(unchanged, singular: "action", plural: "actions")
+            ))
         }
         card += capabilityNotes
 
+        let summaryParts = ProposalNetSummary.parts(
+            changed: net.changed.count, added: net.added.count, removed: net.removed.count,
+            unchanged: unchanged, singular: "action", plural: "actions"
+        )
         return Plan(
             tool: "set_scene_actions",
             title: "Update scene “\(scene.name)”",
-            summary: "Update scene “\(scene.name)” actions (\(additions.count) added, \(removals.count) removed)",
+            summary: "Update scene “\(scene.name)”: " + summaryParts.joined(separator: ", "),
             isDestructive: false,
+            // HomeKit still applies a moved value as a remove plus an add —
+            // only the plan, the card and the summary report one change.
             operations: [.setSceneActions(
                 homeId: home.id, sceneId: scene.id,
-                add: additions, remove: removals.map(SceneActionKey.init(action:))
+                add: net.added.map(\.spec) + net.changed.map(\.after.spec),
+                remove: net.removed.map(\.key) + net.changed.map(\.before.key)
             )],
             entries: entries,
             card: card

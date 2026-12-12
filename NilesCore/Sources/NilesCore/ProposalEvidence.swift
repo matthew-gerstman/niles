@@ -195,9 +195,10 @@ public enum ProposalEvidenceCollector {
                     confirmed: false
                 )
             }
-            let current = scene.actions.map(SceneActionKey.init(action:))
-            // Specs resolve through the same canonical rule the diff ran —
-            // serviceIndex/service spellings compare by resolved service id.
+            // The read-back confirms through the same canonical rule the diff
+            // ran — accessory id or name, service gang by resolved id,
+            // characteristic by type UUID or friendly name, value by magnitude.
+            let current = scene.actions.map { SceneActionKey(action: $0, resolvingIn: home) }
             let confirmed = add.allSatisfy { spec in current.contains(SceneActionKey(spec: spec, resolvingIn: home)) }
                 && remove.allSatisfy { key in !current.contains(key) }
             let noun = scene.actions.count == 1 ? "action" : "actions"

@@ -26,6 +26,22 @@ public enum HomeKitValue: Codable, Sendable, Equatable, Hashable {
     }
 }
 
+/// The comparable form of a rendered characteristic value.
+///
+/// HomeKit values are untyped, so the same target can be written "30", "30.0"
+/// or "0.30000000000000004" depending on who rendered it. Identity compares
+/// numbers by magnitude and everything else exactly as rendered — the tolerance
+/// is between two spellings of one value, never between two values.
+enum HomeKitValueRendering {
+    static func comparable(_ rendered: String?) -> String? {
+        guard let rendered else { return nil }
+        guard let number = Double(rendered.trimmingCharacters(in: .whitespaces)) else {
+            return rendered
+        }
+        return "n:\(String(format: "%.17g", number))"
+    }
+}
+
 /// One characteristic-write action an agent proposes — for a scene action or
 /// a direct write.
 ///
@@ -102,46 +118,116 @@ public struct SceneActionKey: Codable, Hashable, Sendable {
         )
     }
 
-    /// The spec's service spelling resolved against the graph — the form
-    /// the diff (and the read-back confirmation) keys on, so a restated
+    /// The spec's spellings resolved against the graph — the form the diff
+    /// (and the read-back confirmation and the undo) keys on, so a restated
     /// action matches the row it already produced.
+    ///
+    /// A row read from the graph carries the accessory id, the resolved
+    /// service id, and the characteristic's type UUID, with the human names
+    /// beside them. An agent restating what it read may send either spelling —
+    /// the card shows names, the payload carries both. Both sides resolve
+    /// here, so a restatement is a no-op diff instead of a remove-plus-add
+    /// that reports every action as deleted and re-created.
     public init(spec: SceneActionSpec, resolvingIn home: HomeGraph.Home) {
-        let resolvedId: String?
-        if let index = spec.serviceIndex {
-            resolvedId = home.rooms.flatMap(\.accessories)
-                .first { $0.id == spec.accessoryId }?.services
-                .first { $0.serviceIndex == index }?.id
-        } else if let wanted = spec.service {
-            resolvedId = home.rooms.flatMap(\.accessories)
-                .first { $0.id == spec.accessoryId }?.services
-                .first {
-                    $0.id.caseInsensitiveCompare(wanted) == .orderedSame
-                        || $0.name.caseInsensitiveCompare(wanted) == .orderedSame
-                        || $0.serviceType.map { $0.caseInsensitiveCompare(wanted) == .orderedSame } == true
-                }?.id
-        } else {
-            // No selector: resolve by characteristic the same way the
-            // executor's `action(from:)` does — otherwise a selectorless
-            // spec keys as canonicalService nil while the row it produced
-            // carries the resolved id, and the evidence check can never
-            // confirm its own write.
-            resolvedId = home.rooms.flatMap(\.accessories)
-                .first { $0.id == spec.accessoryId }?.services
-                .first {
-                    $0.characteristics.contains {
-                        $0.type.caseInsensitiveCompare(spec.characteristic) == .orderedSame
-                            || $0.name.map { $0.caseInsensitiveCompare(spec.characteristic) == .orderedSame } == true
-                    }
-                }?.id
-        }
+        let accessory = home.accessory(spelled: spec.accessoryId)
+        let service = Self.resolveService(
+            in: accessory, service: spec.service,
+            serviceIndex: spec.serviceIndex, characteristic: spec.characteristic
+        )
         self.init(
-            accessoryId: spec.accessoryId,
+            accessoryId: accessory?.id ?? spec.accessoryId,
             service: spec.service,
-            serviceId: resolvedId,
+            serviceId: service?.id,
             serviceIndex: spec.serviceIndex,
-            characteristic: spec.characteristic,
+            characteristic: Self.canonicalCharacteristic(
+                spec.characteristic, in: service, on: accessory
+            ),
             valueDescription: spec.value.rendered
         )
+    }
+
+    /// The same resolution for an action read from the graph: a row captured
+    /// before ids were read carries the accessory's name and no id, so the
+    /// name resolves to the id a restatement of that row would carry.
+    public init(action: HomeGraph.SceneAction, resolvingIn home: HomeGraph.Home) {
+        // The id when the row has one; otherwise the name, which is all a
+        // capture taken before ids were read can offer.
+        let accessory: HomeGraph.Accessory?
+        if let byId = home.accessory(spelled: action.accessoryId) {
+            accessory = byId
+        } else {
+            accessory = home.accessory(spelled: action.accessoryName)
+        }
+        let service = Self.resolveService(
+            in: accessory, service: action.serviceId ?? action.service,
+            serviceIndex: action.serviceIndex, characteristic: action.characteristic
+        )
+        let serviceId: String?
+        if let stored = action.serviceId {
+            serviceId = stored
+        } else {
+            serviceId = service?.id
+        }
+        self.init(
+            accessoryId: accessory?.id ?? action.accessoryId,
+            service: action.service,
+            serviceId: serviceId,
+            serviceIndex: action.serviceIndex,
+            characteristic: Self.canonicalCharacteristic(
+                action.characteristic, in: service, on: accessory
+            ),
+            valueDescription: action.valueDescription
+        )
+    }
+
+    /// The service a selector names, in the selector convention's order:
+    /// ServiceLabelIndex, then an id/name/type spelling, then the service
+    /// carrying the characteristic. The same order `ServiceSelectorRule`
+    /// applies for execution — one identity rule for staging, evidence and undo.
+    static func resolveService(
+        in accessory: HomeGraph.Accessory?, service: String?, serviceIndex: Int?,
+        characteristic: String
+    ) -> HomeGraph.AccessoryService? {
+        guard let accessory else { return nil }
+        if let serviceIndex {
+            return accessory.services.first { $0.serviceIndex == serviceIndex }
+        }
+        if let wanted = service {
+            return accessory.services.first {
+                $0.id.caseInsensitiveCompare(wanted) == .orderedSame
+                    || $0.name.caseInsensitiveCompare(wanted) == .orderedSame
+                    || $0.serviceType.map { $0.caseInsensitiveCompare(wanted) == .orderedSame } == true
+            }
+        }
+        return accessory.services.first { candidate in
+            candidate.characteristics.contains {
+                $0.type.caseInsensitiveCompare(characteristic) == .orderedSame
+                    || $0.name.map { $0.caseInsensitiveCompare(characteristic) == .orderedSame } == true
+            }
+        }
+    }
+
+    /// The characteristic's canonical spelling: the graph's type UUID for the
+    /// name-or-type the caller used, scoped to the resolved service so two
+    /// gangs' characteristics can never collapse into one. An unknown spelling
+    /// keeps its own text — the diff then reports a genuine difference rather
+    /// than inventing a match.
+    static func canonicalCharacteristic(
+        _ spelling: String, in service: HomeGraph.AccessoryService?, on accessory: HomeGraph.Accessory?
+    ) -> String {
+        let candidates: [HomeGraph.CharacteristicRef]
+        if let service {
+            candidates = service.characteristics
+        } else if let accessory {
+            candidates = accessory.services.flatMap(\.characteristics)
+        } else {
+            candidates = []
+        }
+        let match = candidates.first {
+            $0.type.caseInsensitiveCompare(spelling) == .orderedSame
+                || $0.name.map { $0.caseInsensitiveCompare(spelling) == .orderedSame } == true
+        }
+        return match?.type ?? spelling
     }
 
     public init(action: HomeGraph.SceneAction) {
@@ -185,20 +271,53 @@ public struct SceneActionKey: Codable, Hashable, Sendable {
 
     /// The canonical service identity: the resolved id when known, the
     /// spelling otherwise.
-    private var canonicalService: String? { serviceId ?? service }
+    var comparableService: String? { (serviceId ?? service)?.lowercased() }
+
+    /// Accessories and characteristics compare without regard to case: the
+    /// read renders "Brightness", an agent may write "brightness", and both
+    /// name the same characteristic. Ids are unaffected by lowercasing, and
+    /// resolving them against the graph keeps distinct accessories apart —
+    /// the tolerance here never merges two targets, only two spellings of one.
+    var comparableAccessory: String? { accessoryId?.lowercased() }
+    var comparableCharacteristic: String { characteristic.lowercased() }
+
+    /// The target value as it compares: numbers by magnitude, so "30" and
+    /// "30.0" are the same target; anything else exactly as rendered.
+    var comparableValue: String {
+        HomeKitValueRendering.comparable(valueDescription) ?? valueDescription
+    }
 
     public static func == (lhs: SceneActionKey, rhs: SceneActionKey) -> Bool {
-        lhs.accessoryId == rhs.accessoryId
-            && lhs.canonicalService?.lowercased() == rhs.canonicalService?.lowercased()
-            && lhs.characteristic == rhs.characteristic
-            && lhs.valueDescription == rhs.valueDescription
+        lhs.comparableAccessory == rhs.comparableAccessory
+            && lhs.comparableService == rhs.comparableService
+            && lhs.comparableCharacteristic == rhs.comparableCharacteristic
+            && lhs.comparableValue == rhs.comparableValue
     }
 
     public func hash(into hasher: inout Hasher) {
-        hasher.combine(accessoryId)
-        hasher.combine(canonicalService?.lowercased())
-        hasher.combine(characteristic)
-        hasher.combine(valueDescription)
+        hasher.combine(comparableAccessory)
+        hasher.combine(comparableService)
+        hasher.combine(comparableCharacteristic)
+        hasher.combine(comparableValue)
+    }
+}
+
+/// A scene action's identity WITHOUT its target value: same accessory, same
+/// service gang, same characteristic. This is what lets a removal and an
+/// addition on the same subject read as one value edit.
+///
+/// Deliberately a separate type from `SceneActionKey`, and deliberately not a
+/// loosening of its equality: the value is exactly what makes two keys differ,
+/// so `SceneActionKey` must keep it.
+public struct SceneActionSubject: Hashable, Sendable {
+    public let accessoryId: String?
+    public let service: String?
+    public let characteristic: String
+
+    public init(_ key: SceneActionKey) {
+        accessoryId = key.comparableAccessory
+        service = key.comparableService
+        characteristic = key.comparableCharacteristic
     }
 }
 
@@ -662,6 +781,22 @@ extension HomeGraph.Accessory {
     }
 }
 
+extension HomeGraph.Home {
+    /// The accessory a spelling names: its id, or its name when exactly one
+    /// accessory carries it. HomeKit does not require accessory names to be
+    /// unique, so an ambiguous name resolves to nothing and the caller keeps
+    /// the spelling it was given — never a guess between two devices.
+    func accessory(spelled: String?) -> HomeGraph.Accessory? {
+        guard let spelled, !spelled.isEmpty else { return nil }
+        let accessories = rooms.flatMap(\.accessories)
+        if let byId = accessories.first(where: { $0.id.caseInsensitiveCompare(spelled) == .orderedSame }) {
+            return byId
+        }
+        let byName = accessories.filter { $0.name.caseInsensitiveCompare(spelled) == .orderedSame }
+        return byName.count == 1 ? byName[0] : nil
+    }
+}
+
 // MARK: - Canonical trigger-event identity
 
 /// The canonical identity of a trigger event — the same event however the
@@ -694,6 +829,72 @@ struct CanonicalTriggerEvent: Equatable, Hashable, Sendable {
         self.valueDescription = valueDescription
         self.op = op
     }
+
+    /// The event's identity without its watched value. Two events that agree
+    /// on every one of these are the same watch — so a value that moved is a
+    /// value edit on the card, not a removed event and an added one.
+    ///
+    /// Presence, significant-time, duration and switch presses carry their
+    /// meaning in the value itself; those never pair, and they are not meant
+    /// to: a different sunset offset is a different automation.
+    var subject: CanonicalTriggerEventSubject {
+        CanonicalTriggerEventSubject(
+            isPresence: isPresence,
+            atHome: atHome,
+            accessoryId: accessoryId?.lowercased(),
+            characteristicType: characteristicType?.lowercased(),
+            op: op
+        )
+    }
+
+    /// The identity a value edit pairs on — a characteristic threshold event
+    /// only. Every other kind carries its meaning in the value (a presence
+    /// direction, a sunset offset, a switch press), so a differing value there
+    /// is a different automation and stays a removal plus an addition.
+    var thresholdSubject: CanonicalTriggerEventSubject? {
+        guard !isPresence,
+            let characteristicType,
+            characteristicType != TriggerEventSpec.significantTimeKind,
+            characteristicType != TriggerEventSpec.durationKind,
+            characteristicType != TriggerEventSpec.programmableSwitchKind
+        else { return nil }
+        return subject
+    }
+
+    /// The watched value as it compares — see `HomeKitValueRendering`. The
+    /// read renders a re-read value "30.0" where the spec said "30"; that is
+    /// the same watch, and must not read as an edit.
+    private var comparableValue: String? {
+        HomeKitValueRendering.comparable(valueDescription)
+    }
+
+    static func == (lhs: CanonicalTriggerEvent, rhs: CanonicalTriggerEvent) -> Bool {
+        lhs.isPresence == rhs.isPresence
+            && lhs.atHome == rhs.atHome
+            && lhs.accessoryId?.lowercased() == rhs.accessoryId?.lowercased()
+            && lhs.characteristicType?.lowercased() == rhs.characteristicType?.lowercased()
+            && lhs.comparableValue == rhs.comparableValue
+            && lhs.op == rhs.op
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(isPresence)
+        hasher.combine(atHome)
+        hasher.combine(accessoryId?.lowercased())
+        hasher.combine(characteristicType?.lowercased())
+        hasher.combine(comparableValue)
+        hasher.combine(`op`)
+    }
+}
+
+/// A trigger event's identity without its watched value — see
+/// `CanonicalTriggerEvent.subject`.
+struct CanonicalTriggerEventSubject: Hashable, Sendable {
+    var isPresence: Bool
+    var atHome: Bool?
+    var accessoryId: String?
+    var characteristicType: String?
+    var op: TriggerOperator?
 }
 
 extension TriggerEventSpec {
@@ -702,13 +903,15 @@ extension TriggerEventSpec {
     func canonicalKey(in home: HomeGraph.Home) -> CanonicalTriggerEvent {
         switch self {
         case .characteristic(let accessoryId, let characteristic, let value, let op):
-            let canonicalType = home.rooms.flatMap(\.accessories)
-                .first { $0.id == accessoryId }?
-                .characteristic(characteristic, service: nil)?.type
+            // The accessory spelling resolves the same way a scene action's
+            // does — id or unique name — so a restated event keys on the
+            // accessory the graph knows, not on how it was written down.
+            let accessory = home.accessory(spelled: accessoryId)
+            let canonicalType = accessory?.characteristic(characteristic, service: nil)?.type
             return CanonicalTriggerEvent(
                 isPresence: false,
                 atHome: nil,
-                accessoryId: accessoryId,
+                accessoryId: accessory?.id ?? accessoryId,
                 characteristicType: canonicalType ?? characteristic,
                 valueDescription: value?.rendered,
                 // Equality is omission — the one identity for `==`, matching
@@ -827,20 +1030,18 @@ extension HomeGraph.EventRef {
             // press, the same shape the spec side keys.
             return CanonicalTriggerEvent(
                 isPresence: false, atHome: nil,
-                accessoryId: accessoryId,
+                accessoryId: home.accessory(spelled: accessoryId)?.id ?? accessoryId,
                 characteristicType: TriggerEventSpec.programmableSwitchKind,
                 valueDescription: valueDescription
             )
         }
-        let accessory = accessoryId.flatMap { id in
-            home.rooms.flatMap(\.accessories).first { $0.id == id }
-        }
+        let accessory = home.accessory(spelled: accessoryId)
         let canonicalType = accessory.flatMap { accessory in
             characteristicType.flatMap { accessory.characteristic($0, service: nil)?.type }
         }
         return CanonicalTriggerEvent(
             isPresence: false, atHome: nil,
-            accessoryId: accessoryId,
+            accessoryId: accessory?.id ?? accessoryId,
             characteristicType: canonicalType ?? characteristicType,
             valueDescription: valueDescription,
             op: op.flatMap(TriggerOperator.init(rawValue:)) == .equal ? nil : op.flatMap(TriggerOperator.init(rawValue:))

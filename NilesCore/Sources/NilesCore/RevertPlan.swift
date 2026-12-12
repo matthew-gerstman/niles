@@ -316,9 +316,18 @@ enum RevertPlanBuilder {
                 memberRestore: nil, recreatedNames: []
             )
         case .setSceneActions(let homeId, let sceneId, let add, let remove):
-            guard let scene = home?.scenes.first(where: { $0.id == sceneId }) else { return nil }
+            // The pre-execution home that holds the scene: its rows are what
+            // the removal keys were staged from.
+            guard let sourceHome = graph.homes.first(where: { $0.scenes.contains { $0.id == sceneId } }),
+                let scene = sourceHome.scenes.first(where: { $0.id == sceneId })
+            else { return nil }
             let removedKeys = Set(remove)
-            let removedActions = scene.actions.filter { removedKeys.contains(SceneActionKey(action: $0)) }
+            // Removal matching runs the same canonical rule the plan staged
+            // with — accessory id or name, characteristic type or name, value
+            // by magnitude — so an undo finds the rows it means.
+            let removedActions = scene.actions.filter {
+                removedKeys.contains(SceneActionKey(action: $0, resolvingIn: sourceHome))
+            }
             guard let removedSpecs = Self.sceneSpecs(from: removedActions), removedSpecs.count == removedActions.count
             else { return nil }
             // Rows execution added are keyed from the post-execution graph:

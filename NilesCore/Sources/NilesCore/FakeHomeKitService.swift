@@ -119,9 +119,15 @@ public actor FakeHomeKitService: HomeKitWriting {
 
         case .setSceneActions(_, let sceneId, let add, let remove):
             let (h, s) = try indexOfScene(id: sceneId)
-            graph.homes[h].scenes[s].actions.removeAll { action in remove.contains(SceneActionKey(action: action)) }
+            // Both directions key through the same canonical identity staging
+            // computed, so the fake removes exactly the rows the plan meant.
             let home = graph.homes[h]
-            let current = graph.homes[h].scenes[s].actions.map(SceneActionKey.init(action:))
+            graph.homes[h].scenes[s].actions.removeAll { action in
+                remove.contains(SceneActionKey(action: action, resolvingIn: home))
+            }
+            let current = graph.homes[h].scenes[s].actions.map {
+                SceneActionKey(action: $0, resolvingIn: home)
+            }
             for spec in add where !current.contains(SceneActionKey(spec: spec, resolvingIn: home)) {
                 graph.homes[h].scenes[s].actions.append(action(from: spec))
             }
