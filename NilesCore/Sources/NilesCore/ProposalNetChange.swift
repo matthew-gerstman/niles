@@ -92,7 +92,7 @@ enum ProposalNetSummary {
     /// "4 existing actions unchanged." — the card line that answers the
     /// "did it delete everything else?" question before it is asked.
     static func unchangedLine(_ unchanged: Int, singular: String, plural: String) -> String {
-        "\(count(unchanged, singular, plural)) existing \(unchanged == 1 ? singular : plural) unchanged."
+        "\(unchanged) existing \(unchanged == 1 ? singular : plural) unchanged."
     }
 
     private static func count(_ value: Int, _ singular: String, _ plural: String) -> String {
