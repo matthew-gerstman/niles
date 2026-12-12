@@ -84,6 +84,10 @@ targets:
     platform: iOS
     sources:
       - path: NilesMenubar
+      # The menubar app composes the same real-device HomeKit service the
+      # phone uses; the type lives with the iOS app sources, so it is
+      # shared into this target by path.
+      - path: Niles/DeviceHomeKitService.swift
     entitlements:
       path: NilesMenubar/NilesMenubar.entitlements
       properties:
@@ -98,6 +102,13 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         # Menu-bar app: no Dock icon, no main window.
         LSUIElement: true
+        # Catalyst UIKit requires the scene lifecycle — an app without a
+        # scene manifest traps at scene creation
+        # (UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption).
+        # The scene delegate creates no window; the UI is the bridge's
+        # menu-bar item.
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
         ITSAppUsesNonExemptEncryption: false
         NSHomeKitUsageDescription: >-
           Niles reads your home layout so agents can propose configuration
@@ -109,12 +120,44 @@ targets:
           - "_niles-mcp._tcp"
     dependencies:
       - package: NilesCore
+      # macOS-only AppKit bundle: owns the NSStatusItem/NSPopover that
+      # Catalyst cannot create. Runtime-loaded from Contents/PlugIns —
+      # never linked (macOS vs macabi binaries). XcodeGen emits no embed
+      # phase for the cross-platform pair, so scripts/embed-bridge.sh
+      # copies it in a post-phase script (below).
+      - target: NilesMenubarBridge
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.gerstman.niles
         SUPPORTS_MACCATALYST: YES
         MARKETING_VERSION: "1.0.0"
         CURRENT_PROJECT_VERSION: "2"
+        DEVELOPMENT_TEAM: DVM2MJ6Z3Q
+    postBuildScripts:
+      # Copies the built macOS bridge bundle into the app's PlugIns
+      # (XcodeGen emits no embed phase for this cross-platform pair).
+      - path: scripts/embed-bridge.sh
+        name: Embed Menubar Bridge
+        basedOnDependencyAnalysis: false
+
+  # macOS AppKit bridge for the Catalyst menubar app. The Catalyst host
+  # loads this bundle at runtime and messages StatusItemController by
+  # ObjC name; AppKit is fully available to this target because it is a
+  # genuine macOS binary.
+  NilesMenubarBridge:
+    type: bundle
+    platform: macOS
+    sources:
+      - path: NilesMenubarBridge
+    info:
+      path: NilesMenubarBridge/Info.plist
+      properties:
+        CFBundleDisplayName: NilesMenubarBridge
+        NSPrincipalClass: ""
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.gerstman.niles.menubar-bridge
+        MACOSX_DEPLOYMENT_TARGET: "14.0"
         DEVELOPMENT_TEAM: DVM2MJ6Z3Q
 
 schemes:
