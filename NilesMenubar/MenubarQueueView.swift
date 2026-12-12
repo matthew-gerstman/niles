@@ -27,7 +27,11 @@ enum MenubarQueueSnapshot {
             lastBulkOutcome: queue.lastBulkOutcome
         )
         var snapshot: [String: Any] = [
-            "serving": NSNumber(value: store.dashboard.serverIsRunning)
+            "serving": NSNumber(value: store.dashboard.serverIsRunning),
+            // Device-only serving names its endpoint openly: the loopback
+            // binding is the trust boundary, so the URL is not a secret —
+            // it is the one fact a human or local agent needs to connect.
+            "endpointNote": "localhost:\(MenubarEnvironment.port)/mcp · loopback only — this Mac",
         ]
         switch state {
         case .empty:

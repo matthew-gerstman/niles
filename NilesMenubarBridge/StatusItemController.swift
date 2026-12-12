@@ -170,6 +170,12 @@ private final class QueueContentView: NSView {
         header.translatesAutoresizingMaskIntoConstraints = false
         column.addArrangedSubview(header)
 
+        // Where agents connect — pushed by the host, so the URL follows the
+        // running configuration rather than being hardcoded here.
+        if let endpoint = snapshot["endpointNote"] as? String {
+            column.addArrangedSubview(label(endpoint, font: .monospacedSystemFont(ofSize: 9, weight: .regular), color: .secondaryLabelColor))
+        }
+
         switch state {
         case "queued":
             header.addArrangedSubview(label(
@@ -244,7 +250,7 @@ private final class QueueContentView: NSView {
         toggle.action = #selector(servingChanged(_:))
         servingRow.addArrangedSubview(toggle)
         servingRow.addArrangedSubview(label(
-            "Serving on the local network",
+            "Allow agents on this Mac",
             font: .systemFont(ofSize: 10),
             color: .secondaryLabelColor
         ))

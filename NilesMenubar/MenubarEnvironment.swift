@@ -13,8 +13,18 @@ import NilesCore
 /// Catalyst build is a real device, so it always runs `DeviceHomeKitService`.
 @MainActor
 enum MenubarEnvironment {
+    /// The menubar app's own loopback port. Deliberately NOT
+    /// `LANServer.defaultPort` (8901): that port belongs to the LAN serving
+    /// model, and a leftover simulator fixture on this Mac has been observed
+    /// holding it — the desktop listener must never contend for it.
+    static let port: UInt16 = 8902
+
     static let shared: LiveNilesStore = {
-        let coordinator = ServerCoordinator(homeKitService: DeviceHomeKitService())
+        let coordinator = ServerCoordinator(
+            port: port,
+            scope: .thisDeviceOnly,
+            homeKitService: DeviceHomeKitService()
+        )
         return LiveNilesStore(coordinator: coordinator, notifier: .shared)
     }()
 }

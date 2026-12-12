@@ -77,6 +77,22 @@ public enum NilesBonjour {
     static var serviceTXT: Data { txtRecord(txtEntries) }
 }
 
+/// Who can reach the server while it runs.
+///
+/// - `localNetwork`: the phone's LAN trust model — bind all interfaces,
+///   advertise Bonjour, bearer-token gate, pairing exchange. The original
+///   serving mode.
+/// - `thisDeviceOnly`: the desktop menubar model — the listener binds to
+///   loopback only (`requiredLocalEndpoint`), so only processes on the same
+///   machine can connect; no Bonjour advertisement, no pairing, no bearer
+///   gate. The trust boundary is the device itself, and every write is
+///   still staged for human approval in the app, so an unauthenticated
+///   local agent can stage but cannot apply anything on its own.
+public enum ServeScope: Sendable, Equatable {
+    case localNetwork
+    case thisDeviceOnly
+}
+
 /// Thrown when the server cannot be constructed (e.g. an invalid port).
 public enum LANServerError: Error, Equatable {
     case invalidPort(UInt16)
@@ -106,6 +122,7 @@ public actor LANServer {
     private let port: UInt16
     private let bonjourName: String?
     private let bonjourType: String?
+    private let scope: ServeScope
     private var listener: NWListener?
     private var connectionRunners: [UUID: HTTPConnectionRunner] = [:]
 
@@ -117,18 +134,22 @@ public actor LANServer {
     ///     — a capture fixture resolves to no advertisement. Resolved there
     ///     rather than here because the device-name read is main-actor-isolated
     ///     and `start()` is async.
+    ///   - scope: who can reach the listener; `.thisDeviceOnly` binds to
+    ///     loopback and never advertises (overriding `bonjourName`).
     public init(
         gateway: MCPGateway,
         pairingService: PairingService? = nil,
         port: UInt16 = LANServer.defaultPort,
         bonjourName: String? = nil,
-        bonjourType: String? = NilesBonjour.serviceType
+        bonjourType: String? = NilesBonjour.serviceType,
+        scope: ServeScope = .localNetwork
     ) {
         self.gateway = gateway
         self.pairingService = pairingService
         self.port = port
         self.bonjourName = bonjourName
         self.bonjourType = bonjourType
+        self.scope = scope
     }
 
     /// Starts accepting connections. Idempotent while already listening.
@@ -140,7 +161,22 @@ public actor LANServer {
         guard let endpointPort = NWEndpoint.Port(rawValue: port) else {
             throw LANServerError.invalidPort(port)
         }
-        let listener = try NWListener(using: parameters, on: endpointPort)
+        if scope == .thisDeviceOnly {
+            // Loopback binding: the OS rejects any connection not originating
+            // on this machine, which is the whole trust model for desktop
+            // serving. The endpoint carries the port, so the listener is
+            // created without a separate `on:` port.
+            parameters.requiredLocalEndpoint = NWEndpoint.hostPort(
+                host: .ipv4(.loopback),
+                port: endpointPort
+            )
+        }
+        let listener: NWListener
+        if scope == .thisDeviceOnly {
+            listener = try NWListener(using: parameters)
+        } else {
+            listener = try NWListener(using: parameters, on: endpointPort)
+        }
 
         // Advertising lives with the listener: cancelling it unregisters the service,
         // so `_niles-mcp._tcp` disappears the moment serving stops. Both a name and
@@ -148,8 +184,11 @@ public actor LANServer {
         // at all, never a default-named one. The TXT record tells agents where the
         // MCP and pairing endpoints live without out-of-band documentation. The
         // app's Info.plist declares the type in NSBonjourServices (local-network prompt).
+        // Device-only serving never advertises at all: there is nothing to discover.
         let resolvedName: String?
-        if let bonjourName {
+        if scope == .thisDeviceOnly || bonjourType == nil {
+            resolvedName = nil
+        } else if let bonjourName {
             resolvedName = bonjourName
         } else {
             resolvedName = await NilesBonjour.advertisedInstanceName

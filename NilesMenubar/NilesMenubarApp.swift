@@ -67,12 +67,13 @@ final class NilesMenubarApp: NSObject, UIApplicationDelegate {
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         Task { @MainActor in
-            // Launch handoff: start the poll loop and serve per the
-            // persisted consent answer — the same gate the phone's scene
-            // phase uses. The popover's Serving toggle is the consent
-            // surface on the Mac.
+            // Launch handoff: device-only serving follows the popover
+            // toggle alone — no scene phase (a windowless LSUIElement app's
+            // scene drops inactive immediately), no LAN consent sheet (the
+            // loopback binding is the trust surface). The toggle remains
+            // the consent surface and kill switch on the Mac.
             launchTask = Task { @MainActor in
-                await Self.store.handleScene(isActive: true)
+                await Self.store.startServingForMenubar()
             }
             setUpBridge()
         }
