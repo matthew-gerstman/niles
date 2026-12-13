@@ -9,11 +9,62 @@ extension ProposalPlanner {
     /// same shared check resolution runs — a rejection names the
     /// characteristic, its current reading, and why the target can never
     /// fit, and a proposal that stages always executes.
+    ///
+    /// The W2 selector rule applies: `serviceIndex` resolves to exactly one
+    /// index-addressable service or staging refuses with the candidates;
+    /// with no selector on an ambiguous accessory, the first carrier is
+    /// targeted and the card warns naming every candidate.
     static func writeCharacteristic(
-        accessoryId: String, service: String?, characteristic: String, value: HomeKitValue, graph: HomeGraph
+        accessoryId: String, service: String?, serviceIndex: Int?, characteristic: String,
+        value: HomeKitValue, graph: HomeGraph
     ) throws -> Plan {
         let (home, accessory) = try self.accessory(id: accessoryId, in: graph)
         var card: [ProposalCardLine] = []
+        // Selector enforcement runs before the capability check so a wrong
+        // gang is a refusal, never a write that lands on whichever service
+        // matched first.
+        let candidates = ServiceSelectorRule.candidates(from: accessory)
+        if let wanted = serviceIndex {
+            let matches = candidates.filter { $0.serviceIndex == wanted }
+            switch matches.count {
+            case 1:
+                guard matches[0].carries(characteristic) else {
+                    throw PlannerError.unsupportedCharacteristic(
+                        accessory: accessory.name, characteristic: characteristic
+                    )
+                }
+            case 0:
+                throw PlannerError.unknownServiceOnAccessory(
+                    accessory: accessory.name, service: "service_index \(wanted)"
+                )
+            default:
+                throw PlannerError.invalidInput(
+                    "service_index \(wanted) matches \(matches.count) services on “\(accessory.name)” — "
+                        + "the accessory's own labeling is ambiguous. Candidates: "
+                        + matches.map(\.label).joined(separator: ", ") + "."
+                )
+            }
+        } else if let wanted = service {
+            let matching = candidates.filter { $0.matches(wanted) }
+            let carrying = matching.filter { $0.carries(characteristic) }
+            if carrying.count > 1 {
+                throw PlannerError.invalidInput(
+                    "Service “\(wanted)” matches \(carrying.count) services on “\(accessory.name)” "
+                        + "carrying \(characteristic) — pass serviceIndex instead. Candidates: "
+                        + carrying.map(\.label).joined(separator: ", ") + "."
+                )
+            }
+        } else {
+            let carrying = candidates.filter { $0.carries(characteristic) }
+            if carrying.count > 1 {
+                card.append(ProposalCardLine(
+                    .note,
+                    "⚠ \(characteristic) on “\(accessory.name)” matches \(carrying.count) services — the first is targeted. "
+                        + "Pass serviceIndex to pick a gang. Candidates: "
+                        + carrying.map(\.label).joined(separator: ", ") + "."
+                ))
+            }
+        }
         switch capability(characteristic: characteristic, service: service, in: accessory) {
         case .supported:
             break
@@ -51,7 +102,8 @@ extension ProposalPlanner {
             "⚠ Device-immediate — the value applies to the device the moment this is approved."
         ))
         let spec = SceneActionSpec(
-            accessoryId: accessory.id, service: service, characteristic: characteristic, value: value
+            accessoryId: accessory.id, service: service, serviceIndex: serviceIndex,
+            characteristic: characteristic, value: value
         )
         return Plan(
             tool: "write_characteristic",

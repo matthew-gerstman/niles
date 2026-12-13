@@ -77,6 +77,10 @@ struct DeviceHomeView: Equatable, Sendable {
         var id: String
         var name: String?
         var serviceType: String
+        /// The service's Label Index characteristic value (1-based) — the
+        /// W2 selector convention's `service_index`. Nil when the service
+        /// exposes no Label Index.
+        var serviceIndex: Int?
         var characteristics: [Characteristic] = []
     }
 
@@ -169,6 +173,7 @@ enum DeviceWriteStep: Equatable, Sendable {
     case assignAccessoryToRoom(homeId: String, accessoryId: String, roomId: String)
     case unblockAccessory(homeId: String, accessoryId: String)
     case removeAccessory(homeId: String, accessoryId: String)
+    case renameService(homeId: String, accessoryId: String, serviceId: String, to: String)
     case writeCharacteristic(homeId: String, action: ResolvedAction)
 }
 
@@ -183,12 +188,23 @@ struct ResolvedAction: Equatable, Sendable {
     var value: HomeKitValue
 }
 
-/// An event trigger member with the generic specialization chosen — the same
-/// set the read side enumerates (`HMCharacteristicEvent<NSNumber/NSString/
-/// NSNull>`, `HMPresenceEvent`).
+/// An event trigger member with the generic specialization chosen — the
+/// same set the read side enumerates (`HMCharacteristicEvent<NSNumber/NSString/
+/// NSNull>`, `HMPresenceEvent`, `HMSignificantTimeEvent`, `HMDurationEvent`).
 enum ResolvedEvent: Equatable, Sendable {
-    case characteristic(id: String, type: String, value: ResolvedTriggerValue)
+    case characteristic(id: String, type: String, value: ResolvedTriggerValue, op: TriggerOperator? = nil)
     case presence(atHome: Bool)
+    /// `HMSignificantTimeEvent` — sunrise/sunset with a minute offset.
+    case significantTime(significantEvent: SignificantTimeEventKind, offsetMinutes: Int?)
+    /// `HMDurationEvent` — fires N seconds after the trigger runs.
+    case duration(seconds: Int)
+    /// A stateful programmable switch press (W3) — `HMCharacteristicEvent
+    /// <NSNumber>` on `programmable_switch_event`, the button's service
+    /// pinned by id (the W2 selector resolved at staging, re-pinned here).
+    case programmableSwitch(
+        accessoryId: String, serviceId: String, serviceIndex: Int?, characteristicId: String,
+        press: SwitchPressKind
+    )
 }
 
 /// The chosen specialization and value for a characteristic event.
@@ -401,6 +417,35 @@ enum DeviceWriteResolver {
             let resolvedHome = try home(id: homeId, in: view)
             let resolvedAccessory = try accessory(id: accessoryId, in: resolvedHome)
             return [.removeAccessory(homeId: resolvedHome.id, accessoryId: resolvedAccessory.id)]
+        case .setAlias, .removeAlias:
+            // Aliases are Niles-local metadata — `perform` applies them to
+            // the alias store before the resolver ever runs. Reaching here
+            // means a caller bypassed the executor's interception.
+            throw HomeKitWriteError.invalidOperation(
+                "Alias operations are Niles-local metadata and never resolve to device steps."
+            )
+        case .renameService(let homeId, let target, let to):
+            let resolvedHome = try home(id: homeId, in: view)
+            let resolvedAccessory = try accessory(id: target.accessoryId, in: resolvedHome)
+            // The plan pinned the resolved service's id (the planner
+            // resolved the selector at staging); re-resolve by id here —
+            // the same re-resolution every staged reference gets.
+            guard let resolvedService = resolvedAccessory.services.first(where: { $0.id == target.service }) else {
+                throw HomeKitWriteError.objectMissing(
+                    "No service \(target.service) on “\(resolvedAccessory.name)”."
+                )
+            }
+            if let why = nameViolation(to) {
+                throw HomeKitWriteError.invalidOperation(
+                    "Service on “\(resolvedAccessory.name)” cannot be renamed to “\(to)”: \(why)."
+                )
+            }
+            return [.renameService(
+                homeId: resolvedHome.id,
+                accessoryId: resolvedAccessory.id,
+                serviceId: resolvedService.id,
+                to: to
+            )]
         case .writeCharacteristic(let homeId, let spec):
             let home = try home(id: homeId, in: view)
             let target = try resolveTarget(spec, in: home)
@@ -613,36 +658,39 @@ enum DeviceWriteResolver {
 
     // MARK: Shared resolution helpers
 
-    /// The heavy lookup: accessory -> service (by name or type, else the one
+    /// The heavy lookup: accessory -> service (by selector or the one
     /// carrying the characteristic) -> characteristic (by type or name).
+    /// The W2 selector rule runs here exactly as at staging: a selector
+    /// resolves to exactly one service carrying the characteristic or
+    /// fails listing candidates; no selector keeps first-match (never a
+    /// silent divergence between the two sites).
     private static func resolveTarget(
         _ spec: SceneActionSpec, in home: DeviceHomeView.Home
     ) throws -> (accessory: DeviceHomeView.Accessory, service: DeviceHomeView.Service, characteristic: DeviceHomeView.Characteristic) {
         let accessory = try accessory(id: spec.accessoryId, in: home)
-        if let wanted = spec.service {
-            let matching = accessory.services.filter {
-                $0.name.map { $0.caseInsensitiveCompare(wanted) == .orderedSame } == true
-                    || $0.serviceType.caseInsensitiveCompare(wanted) == .orderedSame
-            }
-            guard let matched = matching.first(
-                where: { $0.characteristics.contains { characteristicMatches($0, spec.characteristic) } }
-            ) ?? matching.first else {
-                throw HomeKitWriteError.objectMissing(
-                    "Accessory “\(accessory.name)” has no service “\(wanted)” with characteristic \(spec.characteristic)."
-                )
-            }
-            guard let characteristic = matched.characteristics.first(where: { characteristicMatches($0, spec.characteristic) }) else {
-                throw HomeKitWriteError.objectMissing(
-                    "Service “\(matched.name ?? matched.serviceType)” has no characteristic \(spec.characteristic)."
-                )
-            }
-            return (accessory, matched, characteristic)
+        let candidates = ServiceSelectorRule.candidates(from: accessory)
+        let selection = ServiceSelectorRule.select(
+            service: spec.service, serviceIndex: spec.serviceIndex,
+            characteristic: spec.characteristic, in: candidates
+        )
+        let serviceId: String
+        switch selection {
+        case .resolved(let candidate, _):
+            serviceId = candidate.id
+        case .ambiguous(let matching):
+            throw HomeKitWriteError.invalidOperation(
+                "The service selector matches \(matching.count) services on “\(accessory.name)” — "
+                    + "pass serviceIndex. Candidates: "
+                    + matching.map(\.label).joined(separator: ", ") + "."
+            )
+        case .missing(let message):
+            throw HomeKitWriteError.objectMissing(message)
+        case .unsupported(let message):
+            throw HomeKitWriteError.invalidOperation(message)
         }
-        guard let matched = accessory.services.first(
-            where: { $0.characteristics.contains { characteristicMatches($0, spec.characteristic) } }
-        ) else {
+        guard let matched = accessory.services.first(where: { $0.id == serviceId }) else {
             throw HomeKitWriteError.objectMissing(
-                "Accessory “\(accessory.name)” has no service with characteristic \(spec.characteristic)."
+                "No service \(serviceId) on “\(accessory.name)”."
             )
         }
         guard let characteristic = matched.characteristics.first(where: { characteristicMatches($0, spec.characteristic) }) else {
@@ -674,6 +722,10 @@ enum DeviceWriteResolver {
     }
 
     private static func resolveEvents(_ events: [TriggerEventSpec], in home: DeviceHomeView.Home) throws -> [ResolvedEvent] {
+        // Presence is evaluated by HomeKit as its own predicate and never
+        // mixes with the other event kinds; significant-time and duration
+        // events DO mix with characteristic events ("at sunset, when the
+        // light level is below 30").
         let kinds = events.map(\.presenceAtHome)
         guard kinds.allSatisfy({ $0 == nil }) || kinds.allSatisfy({ $0 != nil }) else {
             throw HomeKitWriteError.invalidOperation(
@@ -682,12 +734,19 @@ enum DeviceWriteResolver {
         }
         return try events.map { event in
             switch event {
-            case .characteristic(let accessoryId, let characteristicType, let value):
+            case .characteristic(let accessoryId, let characteristicType, let value, let op):
                 let accessory = try accessory(id: accessoryId, in: home)
                 guard let characteristic = accessory.services.flatMap(\.characteristics)
                     .first(where: { characteristicMatches($0, characteristicType) }) else {
                     throw HomeKitWriteError.objectMissing(
                         "Accessory “\(accessory.name)” has no characteristic \(characteristicType)."
+                    )
+                }
+                if let why = TriggerOperator.violation(
+                    op: op, value: value, format: characteristic.metadata?.format
+                ) {
+                    throw HomeKitWriteError.invalidOperation(
+                        "Characteristic \(characteristicType) on “\(accessory.name)” \(why)."
                     )
                 }
                 let resolved: ResolvedTriggerValue
@@ -707,9 +766,57 @@ enum DeviceWriteResolver {
                     }
                     resolved = .number(numeric)
                 }
-                return .characteristic(id: characteristic.id, type: characteristic.type, value: resolved)
+                return .characteristic(id: characteristic.id, type: characteristic.type, value: resolved, op: op)
             case .presence(let atHome):
                 return .presence(atHome: atHome)
+            case .significantTime(let significantEvent, let offsetMinutes):
+                return .significantTime(significantEvent: significantEvent, offsetMinutes: offsetMinutes)
+            case .duration(let seconds):
+                return .duration(seconds: seconds)
+            case .programmableSwitch(let accessoryId, let service, let serviceIndex, let press):
+                // W3: resolve the button service by the W2 selector rule —
+                // the same rule scene actions run, so an ambiguous selector
+                // fails identically at staging and execution.
+                let accessory = try accessory(id: accessoryId, in: home)
+                let candidates = ServiceSelectorRule.candidates(from: accessory)
+                let selection = ServiceSelectorRule.select(
+                    service: service, serviceIndex: serviceIndex,
+                    characteristic: TriggerEventSpec.programmableSwitchEventType, in: candidates
+                )
+                let buttonService: DeviceHomeView.Service
+                switch selection {
+                case .resolved(let candidate, _):
+                    guard let matched = accessory.services.first(where: { $0.id == candidate.id }) else {
+                        throw HomeKitWriteError.objectMissing(
+                            "No service \(candidate.id) on “\(accessory.name)”."
+                        )
+                    }
+                    buttonService = matched
+                case .ambiguous(let matching):
+                    throw HomeKitWriteError.invalidOperation(
+                        "The service selector matches \(matching.count) services on “\(accessory.name)” — "
+                            + "pass serviceIndex. Candidates: "
+                            + matching.map(\.label).joined(separator: ", ") + "."
+                    )
+                case .missing(let message):
+                    throw HomeKitWriteError.objectMissing(message)
+                case .unsupported(let message):
+                    throw HomeKitWriteError.invalidOperation(message)
+                }
+                guard let pressCharacteristic = buttonService.characteristics.first(where: {
+                    characteristicMatches($0, TriggerEventSpec.programmableSwitchEventType)
+                }) else {
+                    throw HomeKitWriteError.objectMissing(
+                        "Service “\(buttonService.name ?? buttonService.serviceType)” has no programmable_switch_event characteristic."
+                    )
+                }
+                return .programmableSwitch(
+                    accessoryId: accessory.id,
+                    serviceId: buttonService.id,
+                    serviceIndex: buttonService.serviceIndex,
+                    characteristicId: pressCharacteristic.id,
+                    press: press
+                )
             }
         }
     }

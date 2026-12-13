@@ -37,13 +37,37 @@ public struct WriteToolRegistry: Sendable {
                 guard let id = arguments?["proposalId"]?.stringValue else {
                     throw ProposalStoreError.invalidArguments("Missing required argument “proposalId”.")
                 }
-                let proposal = try await store.proposal(id: id)
+                // The poll IS the fresh read (W5): an executed proposal with
+                // write_unconfirmed evidence re-reads the home here, and a
+                // read that now agrees promotes the entries to verified.
+                let proposal = try await store.reconfirm(id: id)
                 return try Self.result(proposal, summary: Self.statusSummary(for: proposal))
             }
             if name == "stage_batch" {
                 let operations = try Self.batchOperations(from: arguments)
                 let proposal = try await store.stageBatch(operations)
                 return try Self.result(proposal, summary: Self.stagedSummary(for: proposal))
+            }
+            if name == "migrate_actions",
+                let apply = arguments?["apply"], apply == .bool(true)
+            {
+                // Staged apply — falls through to the ordinary staging path
+                // below (plan → proposal → human approval).
+            } else if name == "migrate_actions" {
+                // Read-only planning step: answer in-band, stage nothing.
+                // The same registry-uniformity rule get_proposal follows —
+                // a read lives in the write registry when it is the other
+                // half of a write tool's contract.
+                guard let accessoryId = arguments?["accessoryId"]?.stringValue else {
+                    throw ProposalStoreError.invalidArguments(
+                        "Missing required argument “accessoryId”."
+                    )
+                }
+                let graph = try await store.homeKit.snapshot()
+                let references = try ProposalPlanner.planAccessoryMigration(
+                    accessoryId: accessoryId, graph: graph
+                )
+                return try Self.migrationPlanResult(references)
             }
             // The MCP boundary for the staging pipeline: wire arguments
             // decode once here, and everything downstream of `stage` —
@@ -70,7 +94,7 @@ public struct WriteToolRegistry: Sendable {
     /// clients, accessory ids for the agent) is described on each schema's
     /// own arguments, never in the shared text.
     static let createDescription =
-        "Create an object: a room, zone, scene, group, or automation (timer or event trigger). Payload depends on kind — groups take a member list, scenes take actions (characteristic writes — Niles never executes scenes), timers take a fire date and optional recurrence, event triggers take events. Automations are created DISABLED — arming one requires a separate set_trigger_state approval. Zone names are unique per home. Execution, undo, and batching are resources too: kind \"scene-execution\" runs a scene now, kind \"undo\" stages the paired revert of an executed proposal (pass its proposalId — the revert itself waits for approval), and kind \"batch\" wraps 1–20 operations into one proposal; the friendlier wrappers are execute_scene and stage_batch."
+        "Create an object: a room, zone, scene, group, or automation (timer or event trigger). Payload depends on kind — groups take a member list, scenes take actions (characteristic writes — Niles never executes scenes), timers take a fire date and optional recurrence, event triggers take events. Automations are created DISABLED — arming one requires a separate set_trigger_state approval. Zone names are unique per home. Kind \"alias\" sets a user-defined device alias (pass accessoryId and alias). Execution, undo, batching, and migration are resources too: kind \"scene-execution\" runs a scene now, kind \"undo\" stages the paired revert of an executed proposal (pass its proposalId — the revert itself waits for approval), kind \"batch\" wraps 1–20 operations into one proposal, and kind \"accessory-migration\" stages the migrate_actions rewrite (pass accessoryId and replacementId); the friendlier wrappers are execute_scene, stage_batch, and migrate_actions."
     static let updateDescription =
         "Replace an object's complete contents — declarative: anything absent from the list is removed. Groups take members, zones take rooms, scenes take actions (characteristic writes), and event triggers take events (plus optional endEvents, recurrences, executeOnce, or a new sceneId). Timer triggers have no event list — set_trigger_state moves their schedule, and arming is always its own proposal. Editing never changes a trigger's armed state."
     static let renameDescription =
@@ -84,6 +108,13 @@ public struct WriteToolRegistry: Sendable {
     /// and token PRESENCE — the token never appears in a payload or log.
     static let createWebhookDescription =
         "Configure a webhook: matching home events (characteristic changes, reachability flips, scene executions — read them with get_events) are POSTed as signed state-only payloads to your endpoint. Event observation is read-only; configuring the webhook is a staged write whose review card shows the URL, the trigger list, and whether a token is configured (the token itself lives in the Keychain and is never serialized). Capture and delivery are foreground-only: nothing is observed or delivered while Niles is closed or in the background."
+    static let renameServiceDescription =
+        "Rename one service of an accessory — one gang of a multi-gang accessory (e.g. the second button bank of a 4-gang switch). Address the service with exactly one selector: service (its id, name, or type) or serviceIndex (its 1-based Label Index, from get_rooms full detail). Ambiguous selectors fail naming every candidate; renames never fail silently onto the wrong gang. Display As is not supported — HomeKit exposes no public write for it."
+    /// The W3 migration contract. The constraint is stated in the tool's
+    /// own voice, plainly — an agent that doesn't know the limit can't
+    /// warn the human about it.
+    static let migrateActionsDescription =
+        "Migrate automations off a dead accessory. apply omitted or false: READ-ONLY — lists every visible scene action and readable trigger event referencing accessoryId, stages nothing. apply: true STAGES ONE PROPOSAL rewriting those references to replacementId (same home); the review card carries the full before/after list, approval applies it, and create(kind: \"undo\", proposalId) restores the originals. CONSTRAINT: visible scenes and readable trigger events only — hidden automation-only action sets are Apple-private and are NOT migrated, and unreadable (foreign) trigger parts are left untouched; surface that limit to the human before staging."
 
     /// The staging contract carried on every MCP write listing. The agent
     /// catalog strips exactly this suffix to recover the plain text.
@@ -131,9 +162,11 @@ public struct WriteToolRegistry: Sendable {
                 [
                     "kind": .object([
                         "type": .string("string"),
-                        "description": .string("What to create: \"room\", \"zone\", \"scene\", \"group\", \"timer\" (timer automation), \"event\" (event automation), \"scene-execution\" (run a scene now — pass sceneId), \"undo\" (stage the revert of an executed proposal — pass proposalId), or \"batch\" (1–20 operations, same shape as stage_batch)."),
+                        "description": .string("What to create: \"room\", \"zone\", \"scene\", \"group\", \"timer\" (timer automation), \"event\" (event automation), \"scene-execution\" (run a scene now — pass sceneId), \"undo\" (stage the revert of an executed proposal — pass proposalId), \"batch\" (1–20 operations, same shape as stage_batch), or \"accessory-migration\" (rewrite a replaced accessory's references — pass accessoryId and replacementId)."),
                     ]),
-                    "homeId": stringProperty("The home to create the object in (from get_homes). Action resources (scene-execution, undo, batch) take none."),
+                    "homeId": stringProperty("The home to create the object in (from get_homes). Action resources (scene-execution, undo, batch, accessory-migration) take none."),
+                    "accessoryId": stringProperty("accessory-migration only: the accessory being replaced."),
+                    "replacementId": stringProperty("accessory-migration only: the replacement accessory (same home)."),
                     "name": stringProperty("The new object's name. Action resources take none."),
                     "proposalId": stringProperty("Undo only: the executed proposal to revert (from get_proposal)."),
                     "actions": sceneActionsProperty,
@@ -361,11 +394,15 @@ public struct WriteToolRegistry: Sendable {
         ),
         Tool(
             name: "write_characteristic",
-            description: "Write a value to one of an accessory's characteristics NOW — the change applies to the device as soon as a human approves it (device-immediate; the review card shows the current and target values). The target matches by friendly name or type UUID, e.g. On, Brightness, or 00000008-0000-1000-8000-0026BB765291. The value must fit the characteristic's declared metadata (type and range) or staging rejects it. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
+            description: "Write a value to one of an accessory's characteristics NOW — the change applies to the device as soon as a human approves it (device-immediate; the review card shows the current and target values). The target matches by friendly name or type UUID, e.g. On, Brightness, or 00000008-0000-1000-8000-0026BB765291. On a multi-gang accessory, pass serviceIndex to pick the gang. The value must fit the characteristic's declared metadata (type and range) or staging rejects it. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
             inputSchema: objectSchema(
                 [
                     "accessoryId": stringProperty("The accessory to write (from get_rooms)."),
-                    "service": stringProperty("Optional service name or type; defaults to the first service carrying the characteristic."),
+                    "service": stringProperty("Optional service name, type, or id; defaults to the first service carrying the characteristic. Pass this OR serviceIndex, never both."),
+                    "serviceIndex": .object([
+                        "type": .string("integer"),
+                        "description": .string("Optional 1-based ServiceLabelIndex — which gang of a multi-gang accessory to write (from get_rooms detail \"full\"). Pass this OR service, never both."),
+                    ]),
                     "characteristic": stringProperty("The characteristic to write, by friendly name or type UUID, e.g. On or Brightness."),
                     "value": .object([
                         "description": .string("The target value: number, string, or boolean."),
@@ -531,6 +568,23 @@ public struct WriteToolRegistry: Sendable {
             annotations: Tool.Annotations(readOnlyHint: false)
         ),
         Tool(
+            name: "rename_service",
+            description: Self.renameServiceDescription + Self.stagingSuffix,
+            inputSchema: objectSchema(
+                [
+                    "accessoryId": stringProperty("The accessory whose service is renamed (from get_rooms)."),
+                    "service": stringProperty("Selector, spelling 1 of 2: the service's id, name, or type. Pass this OR serviceIndex, never both."),
+                    "serviceIndex": .object([
+                        "type": .string("integer"),
+                        "description": .string("Selector, spelling 2 of 2: the service's 1-based Label Index — which gang of a multi-gang accessory (from get_rooms detail \"full\"). Pass this OR service, never both."),
+                    ]),
+                    "name": stringProperty("The service's new name."),
+                ],
+                required: ["accessoryId", "name"]
+            ),
+            annotations: Tool.Annotations(readOnlyHint: false)
+        ),
+        Tool(
             name: "identify_accessory",
             description: "Identify an accessory: it flashes its light or beeps so a human can spot it. Harmless but physical. Rejected at staging when the accessory has no Identify capability. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
             inputSchema: objectSchema(
@@ -556,6 +610,22 @@ public struct WriteToolRegistry: Sendable {
             description: "Unblock an accessory HomeKit has blocked (e.g. a paused or misbehaving bridge device) so it runs again. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
             inputSchema: objectSchema(
                 ["accessoryId": stringProperty("The accessory to unblock (from get_rooms).")],
+                required: ["accessoryId"]
+            ),
+            annotations: Tool.Annotations(readOnlyHint: false)
+        ),
+        Tool(
+            name: "migrate_actions",
+            description: Self.migrateActionsDescription,
+            inputSchema: objectSchema(
+                [
+                    "accessoryId": stringProperty("The accessory being replaced (from get_rooms)."),
+                    "replacementId": stringProperty("The replacement accessory (same home) that takes over the references. Required with apply: true."),
+                    "apply": .object([
+                        "type": .string("boolean"),
+                        "description": .string("Omit or false: read-only — lists every scene action and trigger event referencing accessoryId, stages nothing. true: stages ONE proposal rewriting those references to replacementId; approval applies it and undo restores the originals (create(kind: \"undo\"))."),
+                    ]),
+                ],
                 required: ["accessoryId"]
             ),
             annotations: Tool.Annotations(readOnlyHint: false)
@@ -630,6 +700,42 @@ public struct WriteToolRegistry: Sendable {
             ),
             annotations: Tool.Annotations(readOnlyHint: true)
         ),
+        Tool(
+            name: "set_alias",
+            description:
+                "Set a user-friendly alias on an accessory (or one service of it) — the name agents see in get_device_map. "
+                + "Aliases are Niles-side metadata; they change nothing in the Home app or for Siri." + Self.stagingSuffix,
+            inputSchema: objectSchema(
+                [
+                    "accessoryId": stringProperty("The accessory to alias (from get_rooms or get_device_map)."),
+                    "serviceId": stringProperty("Optional: alias one service of the accessory instead of the whole accessory."),
+                    "alias": stringProperty("The alias to set."),
+                ],
+                required: ["accessoryId", "alias"]
+            ),
+            annotations: Tool.Annotations(readOnlyHint: false)
+        ),
+        Tool(
+            name: "update_alias",
+            description: "Rename an existing alias by id (aliases are listed per accessory in get_device_map)." + Self.stagingSuffix,
+            inputSchema: objectSchema(
+                [
+                    "aliasId": stringProperty("The alias to rename (from get_device_map)."),
+                    "alias": stringProperty("The new alias text."),
+                ],
+                required: ["aliasId", "alias"]
+            ),
+            annotations: Tool.Annotations(readOnlyHint: false)
+        ),
+        Tool(
+            name: "remove_alias",
+            description: "Remove a user-defined alias by id. The accessory itself is untouched." + Self.stagingSuffix,
+            inputSchema: objectSchema(
+                ["aliasId": stringProperty("The alias to remove (from get_device_map).")],
+                required: ["aliasId"]
+            ),
+            annotations: Tool.Annotations(readOnlyHint: false)
+        ),
     ]
 
     private static let sceneActionsProperty: Value = .object([
@@ -643,7 +749,11 @@ public struct WriteToolRegistry: Sendable {
                 ]),
                 "service": .object([
                     "type": .string("string"),
-                    "description": .string("Optional service name or type; defaults to the accessory's primary service."),
+                    "description": .string("Optional service name, type, or id; defaults to the accessory's primary service. Pass this OR serviceIndex, never both."),
+                ]),
+                "serviceIndex": .object([
+                    "type": .string("integer"),
+                    "description": .string("Optional 1-based ServiceLabelIndex — which gang of a multi-gang accessory to write (from get_rooms detail \"full\"). Pass this OR service, never both. Without a selector, an ambiguous write warns naming every candidate service."),
                 ]),
                 "characteristic": .object([
                     "type": .string("string"),
@@ -711,12 +821,24 @@ public struct WriteToolRegistry: Sendable {
             "items": .object([
                 "type": .string("object"),
                 "description": .string(
-                    "Either a characteristic event {accessoryId, characteristic, value?} — value omitted means the event fires on any change — or a presence event {presence: \"atHome\" | \"away\"}."
+                    "Either a characteristic event {accessoryId, characteristic, value?, operator?} — value omitted means the event fires on any change, operator is one of ==, !=, <, <=, >, >= (omitted means ==) — a button press {accessoryId, press: \"single\" | \"double\" | \"long\", service?|serviceIndex?} (stateful programmable switches — one gang of a multi-button accessory), a presence event {presence: \"atHome\" | \"away\"}, a significant-time event {significantTime: \"sunrise\" | \"sunset\", offsetMinutes?} (main events only), or an auto-revert {durationSeconds: N} (end events only)."
                 ),
                 "properties": .object([
                     "accessoryId": .object([
                         "type": .string("string"),
-                        "description": .string("The accessory whose characteristic is watched (from get_rooms)."),
+                        "description": .string("The accessory whose characteristic is watched — or whose button is pressed (from get_rooms)."),
+                    ]),
+                    "press": .object([
+                        "type": .string("string"),
+                        "description": .string("Button-press event (W3): \"single\", \"double\", or \"long\" — watches a stateful programmable switch. Address the button with service or serviceIndex when the accessory has several; created triggers are DISABLED and arming is a separate set_trigger_state approval."),
+                    ]),
+                    "service": .object([
+                        "type": .string("string"),
+                        "description": .string("Button events only: optional service name, type, or id — one gang of a multi-gang accessory. Pass this OR serviceIndex, never both."),
+                    ]),
+                    "serviceIndex": .object([
+                        "type": .string("integer"),
+                        "description": .string("Button events only: optional 1-based ServiceLabelIndex — which button of a multi-gang accessory (from get_rooms detail \"full\"). Pass this OR service, never both; an index no service carries is refused."),
                     ]),
                     "characteristic": .object([
                         "type": .string("string"),
@@ -725,9 +847,27 @@ public struct WriteToolRegistry: Sendable {
                     "value": .object([
                         "description": .string("Optional threshold value: number, string, or boolean."),
                     ]),
+                    "operator": .object([
+                        "type": .string("string"),
+                        "description": .string(
+                            "Optional comparison operator: ==, !=, <, <=, >, >= (word forms eq, ne, lt, le, gt, ge accepted). Omitted means ==. Ordered operators (<, <=, >, >=) require a numeric characteristic and are refused otherwise; unknown operators are errors."
+                        ),
+                    ]),
                     "presence": .object([
                         "type": .string("string"),
                         "description": .string("\"atHome\" or \"away\" — HomeKit evaluates presence itself; Niles never requests location access."),
+                    ]),
+                    "significantTime": .object([
+                        "type": .string("string"),
+                        "description": .string("\"sunrise\" or \"sunset\" — fires at that significant time; main events only. Combines with characteristic events (conditions AND)."),
+                    ]),
+                    "offsetMinutes": .object([
+                        "type": .string("integer"),
+                        "description": .string("Optional minutes offset from the significant time; negative = before."),
+                    ]),
+                    "durationSeconds": .object([
+                        "type": .string("integer"),
+                        "description": .string("Auto-revert: fires N seconds after the trigger runs, ending the effect; end events only."),
                     ]),
                 ]),
             ]),
@@ -788,7 +928,16 @@ public struct WriteToolRegistry: Sendable {
             lines.append(line)
         }
         for evidence in proposal.evidence {
-            let mark = evidence.confirmed ? "✓" : "✗"
+            // The W5 verification marks: ✓ verified, ✗ write_failed,
+            // ? write_unconfirmed (accepted, needs a fresh read — never
+            // success), − not run.
+            let mark: String
+            switch evidence.verification {
+            case .verified: mark = "✓"
+            case .writeFailed: mark = "✗"
+            case .writeUnconfirmed: mark = "?"
+            case .notRun: mark = "−"
+            }
             lines.append("\(mark) \(evidence.claim) — \(evidence.observed)")
         }
         if let error = proposal.error {
@@ -806,6 +955,79 @@ public struct WriteToolRegistry: Sendable {
             case .plain: "  \(line.text)"
             }
         }
+    }
+
+    /// The read-only `migrate_actions` plan (W3): every scene action and
+    /// trigger event referencing the accessory, as text plus a structured
+    /// mirror. Read results answer in-band — nothing was staged.
+    private static func migrationPlanResult(
+        _ references: ProposalPlanner.AccessoryReference
+    ) throws -> CallTool.Result {
+        var lines: [String] = []
+        if references.isEmpty {
+            lines.append(
+                "No visible scene action or readable trigger event references this accessory. Hidden automation-only action sets are Apple-private and cannot be listed — if one exists, it will not be migrated."
+            )
+        } else {
+            lines.append(
+                "MIGRATION PLAN (read-only — nothing staged): \(references.count) reference\(references.count == 1 ? "" : "s"). Re-stage with apply: true and replacementId to rewrite them."
+            )
+            for hit in references.scenes {
+                let action = hit.action
+                lines.append(
+                    "Scene “\(hit.sceneName)” (\(hit.sceneId)): \(action.accessoryName ?? action.accessoryId ?? "?") \(action.characteristic) → \(action.valueDescription)"
+                )
+            }
+            for hit in references.triggers {
+                let event = hit.event
+                lines.append(
+                    "Trigger “\(hit.triggerName)” (\(hit.triggerId)) event \(hit.eventIndex + 1): \(event.characteristicType ?? event.type) \(event.valueDescription ?? "")"
+                )
+            }
+            lines.append(
+                "⚠ apply: true rewrites visible scenes and readable trigger events only — hidden automation-only action sets are Apple-private and are NOT migrated."
+            )
+        }
+        let text = lines.joined(separator: "\n")
+        struct PlanPayload: Codable {
+            var sceneReferences: [SceneRef]
+            var triggerReferences: [TriggerRef]
+            struct SceneRef: Codable {
+                var sceneId: String
+                var sceneName: String
+                var characteristic: String
+                var value: String
+            }
+            struct TriggerRef: Codable {
+                var triggerId: String
+                var triggerName: String
+                var eventIndex: Int
+                var characteristicType: String?
+                var value: String?
+            }
+        }
+        let payload = PlanPayload(
+            sceneReferences: references.scenes.map {
+                .init(
+                    sceneId: $0.sceneId, sceneName: $0.sceneName,
+                    characteristic: $0.action.characteristic, value: $0.action.valueDescription
+                )
+            },
+            triggerReferences: references.triggers.map {
+                .init(
+                    triggerId: $0.triggerId, triggerName: $0.triggerName,
+                    eventIndex: $0.eventIndex, characteristicType: $0.event.characteristicType,
+                    value: $0.event.valueDescription
+                )
+            }
+        )
+        let structured = (try? JSONEncoder().encode(payload))
+            .flatMap { try? JSONDecoder().decode(Value.self, from: $0) }
+        return try CallTool.Result(
+            content: [.text(text: text, annotations: nil, _meta: nil)],
+            structuredContent: structured ?? .object([:]),
+            isError: false
+        )
     }
 
     /// Agent-readable failure text. Validation rejections predate the

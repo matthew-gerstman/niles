@@ -94,7 +94,7 @@ import Testing
     @Test func validBoolWriteStages() throws {
         let plan = try ProposalPlanner.plan(
             .writeCharacteristic(
-                accessoryId: "acc-lamp", service: nil, characteristic: "Power State", value: .bool(true)
+                accessoryId: "acc-lamp", service: nil, serviceIndex: nil, characteristic: "Power State", value: .bool(true)
             ),
             graph: fixtureGraph()
         )
@@ -105,7 +105,7 @@ import Testing
         let (fake, _) = makeStore()
         let plan = try ProposalPlanner.plan(
             .writeCharacteristic(
-                accessoryId: "acc-lamp", service: nil, characteristic: "Brightness", value: .int(30)
+                accessoryId: "acc-lamp", service: nil, serviceIndex: nil, characteristic: "Brightness", value: .int(30)
             ),
             graph: fixtureGraph()
         )
@@ -123,7 +123,7 @@ import Testing
     @Test func validFloatWriteStages() throws {
         _ = try ProposalPlanner.plan(
             .writeCharacteristic(
-                accessoryId: "acc-lamp", service: nil, characteristic: "Saturation", value: .double(0.25)
+                accessoryId: "acc-lamp", service: nil, serviceIndex: nil, characteristic: "Saturation", value: .double(0.25)
             ),
             graph: fixtureGraph()
         )
@@ -135,7 +135,7 @@ import Testing
         // '30' spelled as a string for a brightness int — accepted.
         _ = try ProposalPlanner.plan(
             .writeCharacteristic(
-                accessoryId: "acc-lamp", service: nil, characteristic: "Brightness", value: .string("30")
+                accessoryId: "acc-lamp", service: nil, serviceIndex: nil, characteristic: "Brightness", value: .string("30")
             ),
             graph: fixtureGraph()
         )
@@ -145,7 +145,7 @@ import Testing
         guard case .invalidInput(let message)? = stagingError({
             try ProposalPlanner.plan(
                 .writeCharacteristic(
-                    accessoryId: "acc-lamp", service: nil, characteristic: "Brightness", value: .string("300")
+                    accessoryId: "acc-lamp", service: nil, serviceIndex: nil, characteristic: "Brightness", value: .string("300")
                 ),
                 graph: fixtureGraph()
             )
@@ -165,7 +165,7 @@ import Testing
         guard case .invalidInput(let message)? = stagingError({
             try ProposalPlanner.plan(
                 .writeCharacteristic(
-                    accessoryId: "acc-lamp", service: nil, characteristic: "Power State", value: .string("0")
+                    accessoryId: "acc-lamp", service: nil, serviceIndex: nil, characteristic: "Power State", value: .string("0")
                 ),
                 graph: fixtureGraph()
             )
@@ -179,7 +179,7 @@ import Testing
         guard case .invalidInput(let message)? = stagingError({
             try ProposalPlanner.plan(
                 .writeCharacteristic(
-                    accessoryId: "acc-lamp", service: nil, characteristic: "Brightness", value: .string("bright")
+                    accessoryId: "acc-lamp", service: nil, serviceIndex: nil, characteristic: "Brightness", value: .string("bright")
                 ),
                 graph: fixtureGraph()
             )
@@ -193,7 +193,7 @@ import Testing
         guard case .invalidInput(let message)? = stagingError({
             try ProposalPlanner.plan(
                 .writeCharacteristic(
-                    accessoryId: "acc-lamp", service: nil, characteristic: "Brightness", value: .int(300)
+                    accessoryId: "acc-lamp", service: nil, serviceIndex: nil, characteristic: "Brightness", value: .int(300)
                 ),
                 graph: fixtureGraph()
             )
@@ -209,7 +209,7 @@ import Testing
         guard case .invalidInput(let message)? = stagingError({
             try ProposalPlanner.plan(
                 .writeCharacteristic(
-                    accessoryId: "acc-lamp", service: nil, characteristic: "Brightness", value: .int(31)
+                    accessoryId: "acc-lamp", service: nil, serviceIndex: nil, characteristic: "Brightness", value: .int(31)
                 ),
                 graph: graph
             )
@@ -221,7 +221,7 @@ import Testing
         guard case .invalidInput(let message)? = stagingError({
             try ProposalPlanner.plan(
                 .writeCharacteristic(
-                    accessoryId: "acc-lamp", service: nil, characteristic: "Label", value: .int(5)
+                    accessoryId: "acc-lamp", service: nil, serviceIndex: nil, characteristic: "Label", value: .int(5)
                 ),
                 graph: fixtureGraph()
             )
@@ -237,7 +237,7 @@ import Testing
                 homeId: "home-1", name: "Movie Night",
                 actions: [
                     SceneActionSpec(
-                        accessoryId: "acc-lamp", service: nil, characteristic: "Power State", value: .string("0")
+                        accessoryId: "acc-lamp", service: nil, serviceIndex: nil, characteristic: "Power State", value: .string("0")
                     )
                 ],
                 graph: fixtureGraph()
@@ -252,8 +252,8 @@ import Testing
         let plan = try ProposalPlanner.createScene(
             homeId: "home-1", name: "Movie Night",
             actions: [
-                SceneActionSpec(accessoryId: "acc-lamp", service: nil, characteristic: "Power State", value: .bool(true)),
-                SceneActionSpec(accessoryId: "acc-lamp", service: nil, characteristic: "Brightness", value: .string("30")),
+                SceneActionSpec(accessoryId: "acc-lamp", service: nil, serviceIndex: nil, characteristic: "Power State", value: .bool(true)),
+                SceneActionSpec(accessoryId: "acc-lamp", service: nil, serviceIndex: nil, characteristic: "Brightness", value: .string("30")),
             ],
             graph: fixtureGraph()
         )
@@ -289,7 +289,7 @@ import Testing
                 .addActionSet(
                     homeId: "home-1", name: "Bad Scene",
                     actions: [SceneActionSpec(
-                        accessoryId: "acc-lamp", service: nil, characteristic: "Power State", value: .string("0")
+                        accessoryId: "acc-lamp", service: nil, serviceIndex: nil, characteristic: "Power State", value: .string("0")
                     )]
                 ),
                 in: view
@@ -332,7 +332,7 @@ import Testing
     @Test func widenedNumericStringExecutesAsNumber() async throws {
         let (fake, _) = makeStore()
         let spec = SceneActionSpec(
-            accessoryId: "acc-lamp", service: nil, characteristic: "Brightness", value: .string("30")
+            accessoryId: "acc-lamp", service: nil, serviceIndex: nil, characteristic: "Brightness", value: .string("30")
         )
         _ = try await fake.perform(.writeCharacteristic(homeId: "home-1", action: spec))
         let graph = await fake.graph
@@ -344,7 +344,7 @@ import Testing
     @Test func executorFakeRejectsStringZeroForBoolean() async throws {
         let (fake, _) = makeStore()
         let spec = SceneActionSpec(
-            accessoryId: "acc-lamp", service: nil, characteristic: "Power State", value: .string("0")
+            accessoryId: "acc-lamp", service: nil, serviceIndex: nil, characteristic: "Power State", value: .string("0")
         )
         await #expect(throws: HomeKitWriteError.self) {
             try await fake.perform(.writeCharacteristic(homeId: "home-1", action: spec))

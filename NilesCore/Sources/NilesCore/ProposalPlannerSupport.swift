@@ -119,7 +119,32 @@ extension ProposalPlanner {
             default: return "a presence change"
             }
         }
+        if ref.type == TriggerEventSpec.significantTimeKind {
+            let event = ref.valueDescription ?? "a significant time"
+            guard let offset = ref.offsetMinutes, offset != 0 else {
+                return "at \(event)"
+            }
+            let magnitude = abs(offset)
+            let unit = magnitude == 1 ? "minute" : "minutes"
+            return offset < 0
+                ? "\(magnitude) \(unit) before \(event)"
+                : "\(magnitude) \(unit) after \(event)"
+        }
+        if ref.type == TriggerEventSpec.durationKind {
+            return "runs \(ref.valueDescription ?? "?")s after the trigger"
+        }
+        if ref.type == TriggerEventSpec.programmableSwitchKind {
+            let press = ref.valueDescription.flatMap(Int.init)
+                .flatMap(TriggerEventSpec.press(forEventValue:)) ?? .single
+            let gang = ref.serviceIndex.map { " (button \($0))" } ?? ""
+            return "\(accessoryName)\(gang) \(press.words)"
+        }
         let characteristicName = ref.characteristicType ?? "a characteristic"
+        if let opRaw = ref.op, let op = TriggerOperator(rawValue: opRaw), op != .equal,
+            let value = ref.valueDescription
+        {
+            return "\(accessoryName) \(characteristicName) \(op.words) \(value)"
+        }
         if let value = ref.valueDescription {
             return "\(accessoryName) \(characteristicName) reaches \(value)"
         }
@@ -146,32 +171,112 @@ extension ProposalPlanner {
         }
     }
 
+    /// W1 role rules: significant-time events (sunrise/sunset) activate the
+    /// trigger — they are main events only; duration events auto-revert the
+    /// effect — end events only. Misplaced kinds are staging errors, not
+    /// silently re-homed.
+    static func validateEventRoles(main: [TriggerEventSpec], end: [TriggerEventSpec]) throws {
+        for event in main {
+            if case .duration = event {
+                throw PlannerError.invalidInput(
+                    "Duration events auto-revert an effect — they belong in endEvents, not events."
+                )
+            }
+        }
+        for event in end {
+            if case .significantTime = event {
+                throw PlannerError.invalidInput(
+                    "Significant-time events (sunrise/sunset) activate the trigger — they belong in events, not endEvents."
+                )
+            }
+            if case .programmableSwitch = event {
+                throw PlannerError.invalidInput(
+                    "Button-press events activate the trigger — they belong in events, not endEvents."
+                )
+            }
+        }
+    }
+
     /// Eager per-event validation (spec): every proposed characteristic event
     /// must reference an accessory that exists in the home today and — when
-    /// capability data is available — a characteristic it actually supports.
-    /// All failures are collected, so the agent fixes everything in one
-    /// retry; missing capability data degrades to a permissive card note.
+    /// capability data is available — a characteristic it actually supports;
+    /// its operator (when given) must fit the value and the characteristic's
+    /// format. All failures are collected, so the agent fixes everything in
+    /// one retry; missing capability data degrades to a permissive card note.
     static func validate(events: [TriggerEventSpec], home: HomeGraph.Home) throws -> [ProposalCardLine] {
         var failures: [String] = []
         var notes: [ProposalCardLine] = []
         for (index, event) in events.enumerated() {
-            guard case .characteristic(let accessoryId, let characteristic, _) = event else { continue }
-            guard let accessory = accessory(id: accessoryId, in: home) else {
-                let error = PlannerError.unknownAccessory(id: accessoryId, home: home.name)
-                failures.append("Event \(index + 1): \(error.message)")
+            switch event {
+            case .characteristic(let accessoryId, let characteristic, let value, let op):
+                guard let accessory = accessory(id: accessoryId, in: home) else {
+                    let error = PlannerError.unknownAccessory(id: accessoryId, home: home.name)
+                    failures.append("Event \(index + 1): \(error.message)")
+                    continue
+                }
+                switch capability(characteristic: characteristic, service: nil, in: accessory) {
+                case .supported:
+                    // The operator check needs the characteristic's metadata
+                    // format (ordered comparisons refuse non-numeric
+                    // operands); run it only when the read is there.
+                    if let ref = accessory.characteristic(characteristic, service: nil) {
+                        if let why = TriggerOperator.violation(
+                            op: op, value: value, format: ref.metadata?.format
+                        ) {
+                            failures.append(
+                                "Event \(index + 1): Characteristic \(characteristic) on “\(accessory.name)” \(why)."
+                            )
+                        }
+                    }
+                case .unverifiable:
+                    notes.append(ProposalCardLine(
+                        .note,
+                        "⚠ Could not verify \(characteristic) support — “\(accessory.name)”'s "
+                            + "capability data is unavailable; approval may still fail at execution."
+                    ))
+                case .unsupported(let error):
+                    failures.append("Event \(index + 1): \(error.message)")
+                }
+            case .presence, .significantTime, .duration:
                 continue
-            }
-            switch capability(characteristic: characteristic, service: nil, in: accessory) {
-            case .supported:
-                break
-            case .unverifiable:
-                notes.append(ProposalCardLine(
-                    .note,
-                    "⚠ Could not verify \(characteristic) support — “\(accessory.name)”'s "
-                        + "capability data is unavailable; approval may still fail at execution."
-                ))
-            case .unsupported(let error):
-                failures.append("Event \(index + 1): \(error.message)")
+            case .programmableSwitch(let accessoryId, let service, let serviceIndex, _):
+                // W3: the button service is selector-addressed like a scene
+                // action's — the same W2 rule, same wording. With no
+                // selector at all, the one service carrying
+                // programmable_switch_event is targeted (first-match with a
+                // warning when several carry it — impossible on real
+                // buttons, but the rule is total).
+                guard let accessory = accessory(id: accessoryId, in: home) else {
+                    let error = PlannerError.unknownAccessory(id: accessoryId, home: home.name)
+                    failures.append("Event \(index + 1): \(error.message)")
+                    continue
+                }
+                let candidates = ServiceSelectorRule.candidates(from: accessory)
+                let selection = ServiceSelectorRule.select(
+                    service: service, serviceIndex: serviceIndex,
+                    characteristic: TriggerEventSpec.programmableSwitchEventType, in: candidates
+                )
+                switch selection {
+                case .resolved(_, let ambiguityCandidates):
+                    if let carrying = ambiguityCandidates {
+                        notes.append(ProposalCardLine(
+                            .note,
+                            "⚠ Event \(index + 1): the press event on “\(accessory.name)” matches \(carrying.count) services — "
+                                + "the first is targeted. Pass serviceIndex to pick a button. Candidates: "
+                                + carrying.map(\.label).joined(separator: ", ") + "."
+                        ))
+                    }
+                case .ambiguous(let carrying):
+                    failures.append(
+                        "Event \(index + 1): Service “\(service ?? "?")” matches \(carrying.count) services on “\(accessory.name)” "
+                            + "carrying programmable_switch_event — pass serviceIndex instead. Candidates: "
+                            + carrying.map(\.label).joined(separator: ", ") + "."
+                    )
+                case .missing(let why):
+                    failures.append("Event \(index + 1): \(why)")
+                case .unsupported(let why):
+                    failures.append("Event \(index + 1): \(why)")
+                }
             }
         }
         if !failures.isEmpty {
@@ -263,6 +368,12 @@ extension ProposalPlanner {
     /// one retry. When an accessory exposes no characteristic data the
     /// support check degrades to permissive and the returned card note says
     /// so; a rejection here always precedes a human seeing a card.
+    ///
+    /// W2 selector rule: a `serviceIndex` spelling resolves to exactly one
+    /// index-addressable service or the action is refused naming the
+    /// candidates; a `service` spelling must match at least one service;
+    /// no selector on an ambiguous accessory keeps the first-match target
+    /// but emits a warning naming every candidate (the card carries it).
     static func validate(
         accessories actions: [SceneActionSpec], home: HomeGraph.Home
     ) throws -> [ProposalCardLine] {
@@ -272,6 +383,41 @@ extension ProposalPlanner {
             guard let accessory = accessory(id: action.accessoryId, in: home) else {
                 let error = PlannerError.unknownAccessory(id: action.accessoryId, home: home.name)
                 failures.append("Action \(index + 1): \(error.message)")
+                continue
+            }
+            // W2 selector enforcement (the same rule the executor's
+            // resolution runs): a selector spelling that resolves to
+            // nothing, or to several services, refuses here with the
+            // candidate list; no selector on an ambiguous accessory warns.
+            // The wording is the rule's own — one site per refusal, so
+            // staging and execution can never drift apart.
+            let candidates = ServiceSelectorRule.candidates(from: accessory)
+            let selection = ServiceSelectorRule.select(
+                service: action.service, serviceIndex: action.serviceIndex,
+                characteristic: action.characteristic, in: candidates
+            )
+            switch selection {
+            case .resolved(_, let ambiguityCandidates):
+                if let carrying = ambiguityCandidates {
+                    notes.append(ProposalCardLine(
+                        .note,
+                        "⚠ Action \(index + 1): \(action.characteristic) on “\(accessory.name)” matches \(carrying.count) services — "
+                            + "the first is targeted. Pass serviceIndex to pick a gang. Candidates: "
+                            + carrying.map(\.label).joined(separator: ", ") + "."
+                    ))
+                }
+            case .ambiguous(let carrying):
+                failures.append(
+                    "Action \(index + 1): Service “\(action.service ?? "?")” matches \(carrying.count) services on “\(accessory.name)” "
+                        + "carrying \(action.characteristic) — pass serviceIndex instead. Candidates: "
+                        + carrying.map(\.label).joined(separator: ", ") + "."
+                )
+                continue
+            case .missing(let why):
+                failures.append("Action \(index + 1): \(why)")
+                continue
+            case .unsupported(let why):
+                failures.append("Action \(index + 1): \(why)")
                 continue
             }
             switch capability(characteristic: action.characteristic, service: action.service, in: accessory) {
@@ -317,15 +463,96 @@ extension ProposalPlanner {
     static func describe(action: HomeGraph.SceneAction, home: HomeGraph.Home) -> String {
         let accessory = action.accessoryName ?? action.accessoryId ?? "unknown accessory"
         let label = action.characteristicName ?? action.characteristic
-        return "\(accessory): \(label) → \(action.valueDescription)"
+        // The W2 selector read-back: when the action's gang is known, name
+        // it — identical service names must not read as one service.
+        let service = action.serviceIndex.map { " (service_index \($0))" } ?? ""
+        return "\(accessory)\(service): \(label) → \(action.valueDescription)"
+    }
+
+    /// A value edit on a threshold event the trigger already watches: the same
+    /// accessory and characteristic, a different number.
+    static func describeChange(
+        from before: HomeGraph.EventRef, to after: TriggerEventSpec, home: HomeGraph.Home
+    ) -> ActionChange {
+        let accessory = before.accessoryId.flatMap { accessoryName(of: $0, in: home) }
+            ?? before.accessoryId
+            ?? "an accessory"
+        let label = before.characteristicType.map { characteristicLabel(for: $0, in: home) }
+            ?? "a characteristic"
+        // The operator is identical on both sides of a pair — it is part of the
+        // watch — but it changes what the number means, so a non-equality
+        // comparison is named rather than left to look like a target.
+        let qualifier: String
+        if let op = before.op.flatMap(TriggerOperator.init(rawValue:)), op != .equal {
+            qualifier = " \(op.words)"
+        } else {
+            qualifier = ""
+        }
+        let afterValue: String
+        if case .characteristic(_, _, let value, _) = after, let value {
+            afterValue = displayValue(value.rendered)
+        } else {
+            afterValue = after.description(in: home)
+        }
+        return ActionChange(
+            subject: "\(accessory): \(label)\(qualifier)",
+            before: displayValue(before.valueDescription ?? "?"),
+            after: afterValue
+        )
     }
 
     static func accessory(id: String, in home: HomeGraph.Home) -> HomeGraph.Accessory? {
         home.rooms.flatMap { $0.accessories }.first { $0.id == id }
     }
 
-    static func accessoryName(of id: String, in home: HomeGraph.Home) -> String? {
-        accessory(id: id, in: home)?.name
+    /// The accessory's name for a spelling that may be an id or the name
+    /// itself — the card speaks names even when the payload spoke ids.
+    static func accessoryName(of spelling: String, in home: HomeGraph.Home) -> String? {
+        home.accessory(spelled: spelling)?.name
+    }
+
+    /// A rendered value as the card shows it: an integral number without the
+    /// trailing ".0" the wire form carries, so a 30 → 40 edit reads as the
+    /// numbers the Home app shows.
+    static func displayValue(_ rendered: String) -> String {
+        guard let number = Double(rendered), number == number.rounded(),
+            let integral = Int(exactly: number)
+        else { return rendered }
+        return String(integral)
+    }
+
+    /// The two halves of a value edit on one scene action: the row it applies
+    /// to (accessory, gang, characteristic) and each side's value.
+    struct ActionChange: Equatable {
+        let subject: String
+        let before: String
+        let after: String
+
+        /// "Living Room Table Lamp: Brightness 30 → 40"
+        var line: String { "\(subject) \(before) → \(after)" }
+        /// "Living Room Table Lamp: Brightness 30"
+        var beforeLine: String { "\(subject) \(before)" }
+        /// "Living Room Table Lamp: Brightness 40"
+        var afterLine: String { "\(subject) \(after)" }
+    }
+
+    /// A value edit on an action the scene already holds. The row is described
+    /// from the read-back — its names, its gang, its value as the home renders
+    /// it — so the card speaks the home's vocabulary, not the payload's
+    /// spelling.
+    static func describeChange(
+        from before: HomeGraph.SceneAction, to after: SceneActionSpec, home: HomeGraph.Home
+    ) -> ActionChange {
+        let accessory = before.accessoryName
+            ?? accessoryName(of: after.accessoryId, in: home)
+            ?? after.accessoryId
+        let label = before.characteristicName ?? characteristicLabel(for: before.characteristic, in: home)
+        let gang = before.serviceIndex.map { " (service_index \($0))" } ?? ""
+        return ActionChange(
+            subject: "\(accessory)\(gang): \(label)",
+            before: displayValue(before.valueDescription),
+            after: displayValue(after.value.rendered)
+        )
     }
 
     /// Borrow a human label for a characteristic type from any scene action in
@@ -333,7 +560,7 @@ extension ProposalPlanner {
     /// string itself. Display-only — proposals are keyed by type.
     static func characteristicLabel(for type: String, in home: HomeGraph.Home) -> String {
         for scene in home.scenes {
-            for action in scene.actions where action.characteristic == type {
+            for action in scene.actions where action.characteristic.caseInsensitiveCompare(type) == .orderedSame {
                 if let name = action.characteristicName { return name }
             }
         }

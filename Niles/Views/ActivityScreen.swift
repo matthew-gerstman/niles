@@ -437,12 +437,19 @@ struct ActivityDetailView: View {
     private func evidenceRows(_ evidence: [ProposalEvidence]) -> some View {
         ForEach(Array(evidence.enumerated()), id: \.offset) { _, item in
             HStack(alignment: .top, spacing: 8) {
+                // Four verification states (W5): verified green, write
+                // failed red, write unconfirmed amber (accepted, needs a
+                // fresh read — never success), not run gray.
                 Image(systemName: item.notRun
                     ? "minus.circle"
-                    : (item.confirmed ? "checkmark.circle" : "xmark.circle"))
+                    : (item.verification == .writeUnconfirmed
+                        ? "questionmark.circle"
+                        : (item.confirmed ? "checkmark.circle" : "xmark.circle")))
                     .foregroundStyle(item.notRun
                         ? Color.secondary
-                        : (item.confirmed ? Color.green : Color.red))
+                        : (item.verification == .writeUnconfirmed
+                            ? Color.orange
+                            : (item.confirmed ? Color.green : Color.red)))
                 Text("\(item.claim) — \(item.observed)")
             }
         }

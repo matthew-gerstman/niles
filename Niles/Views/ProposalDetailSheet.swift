@@ -219,27 +219,47 @@ struct ProposalDetailSheet: View {
     private static let evidenceCaption = "Niles re-reads your home after executing. "
         + "Each check compares what was intended with what your home now shows."
 
-    /// Three evidence states, rendered distinctly: confirmed (green), not
-    /// confirmed (red), and not run (gray — the batch aborted before the
-    /// entry was ever attempted).
+    /// Four evidence states, rendered distinctly (W5): verified (green),
+    /// write_failed (red — HomeKit errored), write_unconfirmed (amber —
+    /// accepted, but no confirming read yet; never success), and not run
+    /// (gray — the batch aborted before the entry was ever attempted).
     private static func evidenceSymbol(for item: ProposalEvidence) -> String {
-        item.notRun ? "minus.circle.fill" : (item.confirmed ? "checkmark.circle.fill" : "xmark.circle.fill")
+        switch item.verification {
+        case .verified: "checkmark.circle.fill"
+        case .writeFailed: "xmark.circle.fill"
+        case .writeUnconfirmed: "questionmark.circle.fill"
+        case .notRun: "minus.circle.fill"
+        }
     }
 
     private static func evidenceColor(for item: ProposalEvidence) -> Color {
-        item.notRun ? Color.secondary : (item.confirmed ? Color.green : Color.red)
+        switch item.verification {
+        case .verified: Color.green
+        case .writeFailed: Color.red
+        case .writeUnconfirmed: Color.orange
+        case .notRun: Color.secondary
+        }
     }
 
     private static func evidenceLabel(for item: ProposalEvidence) -> String {
-        item.notRun ? "Not run" : (item.confirmed ? "Confirmed" : "Not confirmed")
+        switch item.verification {
+        case .verified: "Verified"
+        case .writeFailed: "Write failed"
+        case .writeUnconfirmed: "Unconfirmed — needs a fresh read"
+        case .notRun: "Not run"
+        }
     }
 
-    /// The footer tally. Not-run entries are neither confirmed checks nor
+    /// The footer tally. Not-run entries are neither verified checks nor
     /// failed ones — they are called out separately so an aborted batch's
     /// footer doesn't read as "0 of 3 checks confirmed" without saying why.
     private static func evidenceFooter(for evidence: [ProposalEvidence]) -> String {
         let confirmed = evidence.filter(\.confirmed).count
         var footer = "\(confirmed) of \(evidence.count) checks confirmed against the live home."
+        let unconfirmed = evidence.filter { $0.verification == .writeUnconfirmed }.count
+        if unconfirmed > 0 {
+            footer += " \(unconfirmed) unconfirmed — needs a fresh read before retry."
+        }
         let notRun = evidence.filter(\.notRun).count
         if notRun > 0 {
             footer += " \(notRun) never ran — the batch aborted before them."

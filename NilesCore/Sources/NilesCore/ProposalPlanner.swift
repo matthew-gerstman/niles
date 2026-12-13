@@ -21,9 +21,10 @@ public enum ProposalPlanner {
         case invalidInput(String)
         case noChange(String)
         case validationFailed([String])
-        /// No room, zone, scene, service group, trigger, or accessory in the
-        /// graph carries this id — the unified verbs' resolution failure.
+        /// The unified verbs' resolution failure.
         case unknownEntity(String)
+        /// No alias with this id in the graph's Niles-local alias layer.
+        case unknownAlias(String)
 
         /// Agent-readable text; the tool layer surfaces it in-band.
         public var message: String {
@@ -60,6 +61,8 @@ public enum ProposalPlanner {
             case .unknownEntity(let id):
                 "No room, zone, scene, service group, trigger, or accessory with id “\(id)”. "
                     + "Resolve ids with search or get_details first."
+            case .unknownAlias(let id):
+                "No alias with id \(id). Aliases are listed per accessory in get_device_map."
             }
         }
     }
@@ -132,11 +135,23 @@ public enum ProposalPlanner {
             return try unblockAccessory(accessoryId: accessoryId, graph: graph)
         case .removeAccessory(let accessoryId):
             return try removeAccessory(accessoryId: accessoryId, graph: graph)
-        case .writeCharacteristic(let accessoryId, let service, let characteristic, let value):
+        case .renameService(let accessoryId, let service, let serviceIndex, let name):
+            return try renameService(
+                accessoryId: accessoryId, service: service, serviceIndex: serviceIndex,
+                name: name, graph: graph
+            )
+        case .writeCharacteristic(let accessoryId, let service, let serviceIndex, let characteristic, let value):
             return try writeCharacteristic(
-                accessoryId: accessoryId, service: service, characteristic: characteristic,
+                accessoryId: accessoryId, service: service, serviceIndex: serviceIndex,
+                characteristic: characteristic,
                 value: value, graph: graph
             )
+        case .setAlias(let accessoryId, let serviceId, let alias):
+            return try setAlias(accessoryId: accessoryId, serviceId: serviceId, alias: alias, graph: graph)
+        case .updateAlias(let aliasId, let alias):
+            return try updateAlias(aliasId: aliasId, alias: alias, graph: graph)
+        case .removeAlias(let aliasId):
+            return try removeAlias(aliasId: aliasId, graph: graph)
         case .undoProposal(let proposalId):
             // Unreachable through `ProposalStore.stage` — kind-undo calls
             // intercept there, before planning. Reached only as a batch
@@ -147,6 +162,18 @@ public enum ProposalPlanner {
                 "Undo cannot ride in a batch — stage it on its own "
                     + "(create(kind: \"undo\", proposalId: \"\(proposalId)\")) "
                     + "so its conflict check runs against the live home alone."
+            )
+        case .planAccessoryMigration:
+            // Unreachable through `WriteToolRegistry.call` — the planning
+            // step answers in-band there (a read, never a proposal).
+            // Reached only as a batch member, where it is refused: a
+            // read has no business in a staged write.
+            throw PlannerError.invalidInput(
+                "migrate_actions without apply: true is a read — it plans only and never stages. Call it on its own; a batch member must be a staged write."
+            )
+        case .applyAccessoryMigration(let accessoryId, let replacementId):
+            return try applyAccessoryMigration(
+                accessoryId: accessoryId, replacementId: replacementId, graph: graph
             )
         }
     }
@@ -173,18 +200,45 @@ public enum ProposalPlanner {
 
 extension TriggerEventSpec {
     /// Human line for a review card: "Lamp B Brightness reaches 0",
-    /// "someone arrives home".
+    /// "Lamp B Brightness is below 30", "someone arrives home",
+    /// "30 minutes after sunset", "runs 300s after the trigger".
     func description(in home: HomeGraph.Home) -> String {
         switch self {
-        case .characteristic(let accessoryId, let characteristic, let value):
+        case .characteristic(let accessoryId, let characteristic, let value, let op):
             let accessory = home.rooms.flatMap { $0.accessories }
                 .first { $0.id == accessoryId }?.name ?? accessoryId
-            if let value {
+            guard let value else { return "\(accessory) \(characteristic) changes" }
+            guard let op, op != .equal else {
                 return "\(accessory) \(characteristic) reaches \(value.rendered)"
             }
-            return "\(accessory) \(characteristic) changes"
+            return "\(accessory) \(characteristic) \(op.words) \(value.rendered)"
         case .presence(let atHome):
             return atHome ? "someone arrives home" : "everyone is away"
+        case .significantTime(let significantEvent, let offsetMinutes):
+            guard let offsetMinutes, offsetMinutes != 0 else {
+                return "at \(significantEvent.rawValue)"
+            }
+            let magnitude = abs(offsetMinutes)
+            let unit = magnitude == 1 ? "minute" : "minutes"
+            return offsetMinutes < 0
+                ? "\(magnitude) \(unit) before \(significantEvent.rawValue)"
+                : "\(magnitude) \(unit) after \(significantEvent.rawValue)"
+        case .duration(let seconds):
+            return "runs \(seconds)s after the trigger"
+        case .programmableSwitch(let accessoryId, let service, let serviceIndex, let press):
+            let accessory = home.rooms.flatMap { $0.accessories }
+                .first { $0.id == accessoryId }?.name ?? accessoryId
+            // The card names the gang, never collapses it — the W2
+            // read-back rule on the write side's card.
+            let gang: String
+            if let serviceIndex {
+                gang = " (button \(serviceIndex))"
+            } else if let service {
+                gang = " (button “\(service)”)"
+            } else {
+                gang = ""
+            }
+            return "\(accessory)\(gang) \(press.words)"
         }
     }
 }

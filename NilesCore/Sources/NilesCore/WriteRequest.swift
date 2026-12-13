@@ -41,8 +41,21 @@ public enum WriteRequest: Sendable, Equatable {
     case assignAccessoryToRoom(accessoryId: String, roomId: String)
     case unblockAccessory(accessoryId: String)
     case removeAccessory(accessoryId: String)
+    /// Rename one service of an accessory (`HMService.updateName`) — the
+    /// W2 tool. Exactly one selector spelling (service or serviceIndex)
+    /// names the gang; the parse refuses both or neither.
+    case renameService(accessoryId: String, service: String?, serviceIndex: Int?, name: String)
     /// A direct characteristic write, staged as a device-immediate proposal.
-    case writeCharacteristic(accessoryId: String, service: String?, characteristic: String, value: HomeKitValue)
+    case writeCharacteristic(
+        accessoryId: String, service: String?, serviceIndex: Int?, characteristic: String, value: HomeKitValue
+    )
+    /// Set (or re-set) a user-defined device alias (W5) — staged like any
+    /// write; the proposal shows the alias and its target.
+    case setAlias(accessoryId: String, serviceId: String?, alias: String)
+    /// Re-point an existing alias's text by alias id.
+    case updateAlias(aliasId: String, alias: String)
+    /// Remove one alias by id.
+    case removeAlias(aliasId: String)
     /// The paired revert of an executed proposal, staged by the store itself
     /// (`create(.undo, proposalId)`). Planning cannot build it — the
     /// RevertPlan lives in store state — so `ProposalStore.stage` intercepts
@@ -51,6 +64,15 @@ public enum WriteRequest: Sendable, Equatable {
     /// arrives as a batch member, where the planner refuses it outright
     /// (an undo's conflict check must run against the live home alone).
     case undoProposal(proposalId: String)
+    /// Read-only planning step of `migrate_actions` (W3): list every scene
+    /// action and trigger event referencing the accessory. Stages nothing —
+    /// the plan rides the tool result, never the pipeline.
+    case planAccessoryMigration(accessoryId: String)
+    /// Staged apply of `migrate_actions` (W3): rewrite every reference to
+    /// the old accessory — scene actions and trigger events — to the new
+    /// one. The review card carries the full before/after list; undo
+    /// reverts the rewrite.
+    case applyAccessoryMigration(accessoryId: String, replacementId: String)
 
     public static func parse(tool: String, arguments: [String: ToolArgument]?) throws -> WriteRequest {
         let args = Args(arguments)
@@ -149,15 +171,58 @@ public enum WriteRequest: Sendable, Equatable {
             return .unblockAccessory(accessoryId: try args.string("accessoryId"))
         case "remove_accessory":
             return .removeAccessory(accessoryId: try args.string("accessoryId"))
+        case "rename_service":
+            let service = try args.optionalString("service")
+            let serviceIndex = try args.optionalInt("serviceIndex")
+            guard (service == nil) != (serviceIndex == nil) else {
+                throw ProposalStoreError.invalidArguments(
+                    "rename_service takes exactly one service selector — pass “service” (id, name, or type) or “serviceIndex” (1-based ServiceLabelIndex), never both, never neither."
+                )
+            }
+            return .renameService(
+                accessoryId: try args.string("accessoryId"),
+                service: service,
+                serviceIndex: serviceIndex,
+                name: try args.string("name")
+            )
         case "write_characteristic":
+            let service = try args.optionalString("service")
+            let serviceIndex = try args.optionalInt("serviceIndex")
+            guard service == nil || serviceIndex == nil else {
+                throw ProposalStoreError.invalidArguments(
+                    "write_characteristic takes one service selector — pass “service” or “serviceIndex”, never both."
+                )
+            }
             return .writeCharacteristic(
                 accessoryId: try args.string("accessoryId"),
-                service: try args.optionalString("service"),
+                service: service,
+                serviceIndex: serviceIndex,
                 characteristic: try args.string("characteristic"),
                 value: try args.value("value")
             )
         case "undo_proposal":
             return .undoProposal(proposalId: try args.string("proposalId"))
+        case "migrate_actions":
+            // W3. `apply: false` (or omitted) is the read-only planning
+            // step — nothing stages; `apply: true` stages the rewrite as
+            // one proposal. One tool, two verbs, the second one staged.
+            let accessoryId = try args.string("accessoryId")
+            if try args.optionalBool("apply") ?? false {
+                return .applyAccessoryMigration(
+                    accessoryId: accessoryId, replacementId: try args.string("replacementId")
+                )
+            }
+            return .planAccessoryMigration(accessoryId: accessoryId)
+        case "set_alias":
+            return .setAlias(
+                accessoryId: try args.string("accessoryId"),
+                serviceId: try args.optionalString("serviceId"),
+                alias: try args.string("alias")
+            )
+        case "update_alias":
+            return .updateAlias(aliasId: try args.string("aliasId"), alias: try args.string("alias"))
+        case "remove_alias":
+            return .removeAlias(aliasId: try args.string("aliasId"))
         default:
             throw ProposalStoreError.unknownTool(tool)
         }
@@ -220,6 +285,38 @@ private struct Args {
             throw ProposalStoreError.invalidArguments("Argument “\(name)” must be a string.")
         }
         return string.isEmpty ? nil : string
+    }
+
+    /// An optional 1-based service index — the W2 selector spelling.
+    func optionalInt(_ name: String) throws -> Int? {
+        guard let value = raw?[name], value != .null else { return nil }
+        guard let int = value.intValue else {
+            throw ProposalStoreError.invalidArguments(
+                "Argument “\(name)” must be an integer (1-based ServiceLabelIndex)."
+            )
+        }
+        guard int >= 1 else {
+            throw ProposalStoreError.invalidArguments(
+                "Argument “\(name)” must be 1-based — index 0 does not exist in HomeKit."
+            )
+        }
+        return int
+    }
+
+    /// The same rule for an index inside a decoded action/event object.
+    private func optionalInt(_ raw: ToolArgument?, name: String) throws -> Int? {
+        guard let raw, raw != .null else { return nil }
+        guard let int = raw.intValue else {
+            throw ProposalStoreError.invalidArguments(
+                "Argument “\(name)” must be an integer (1-based ServiceLabelIndex)."
+            )
+        }
+        guard int >= 1 else {
+            throw ProposalStoreError.invalidArguments(
+                "Argument “\(name)” must be 1-based — index 0 does not exist in HomeKit."
+            )
+        }
+        return int
     }
 
     /// A HomeKit value argument — a number, string, or boolean.
@@ -344,6 +441,23 @@ private struct Args {
                 prefix + "must be an object with accessoryId and characteristic, or with presence."
             )
         }
+        // Duration (auto-revert) events: {durationSeconds: N} — end events
+        // only; the planner refuses a duration in `events` by name.
+        if let seconds = object["durationSeconds"]?.intValue {
+            return .duration(seconds: seconds)
+        }
+        if let significant = object["significantTime"]?.stringValue {
+            let kind = SignificantTimeEventKind(
+                rawValue: significant.lowercased().trimmingCharacters(in: .whitespaces)
+            )
+            guard let kind else {
+                throw ProposalStoreError.invalidArguments(
+                    prefix + "significantTime must be “sunrise” or “sunset”."
+                )
+            }
+            let offset = object["offsetMinutes"]?.intValue
+            return .significantTime(significantEvent: kind, offsetMinutes: offset)
+        }
         if let presence = object["presence"]?.stringValue {
             switch presence {
             case "atHome": return .presence(atHome: true)
@@ -353,6 +467,33 @@ private struct Args {
                     prefix + "presence must be “atHome” or “away”."
                 )
             }
+        }
+        // Button press (W3): {accessoryId, press, service?|serviceIndex?} —
+        // the same selector spellings scene actions take, same
+        // both-or-neither refusal.
+        if let pressSpelling = object["press"]?.stringValue {
+            guard let press = SwitchPressKind(
+                rawValue: pressSpelling.lowercased().trimmingCharacters(in: .whitespaces)
+            ) else {
+                throw ProposalStoreError.invalidArguments(
+                    prefix + "press must be “single”, “double”, or “long”."
+                )
+            }
+            let service = object["service"]?.stringValue
+            let serviceIndex = try optionalInt(object["serviceIndex"], name: prefix + "serviceIndex")
+            guard service == nil || serviceIndex == nil else {
+                throw ProposalStoreError.invalidArguments(
+                    prefix + "pass one service selector — “service” or “serviceIndex”, never both."
+                )
+            }
+            guard let accessoryId = object["accessoryId"]?.stringValue else {
+                throw ProposalStoreError.invalidArguments(
+                    prefix + "accessoryId is required with press."
+                )
+            }
+            return .programmableSwitch(
+                accessoryId: accessoryId, service: service, serviceIndex: serviceIndex, press: press
+            )
         }
         guard let accessoryId = object["accessoryId"]?.stringValue else {
             throw ProposalStoreError.invalidArguments(
@@ -377,7 +518,21 @@ private struct Args {
         } else {
             value = nil
         }
-        return .characteristic(accessoryId: accessoryId, characteristic: characteristic, value: value)
+        // Operator: omitted means == (every pre-W1 event round-trips);
+        // an unknown spelling — including a near-miss like "ltt" — is an
+        // error, never a fallback to equality.
+        let op: TriggerOperator?
+        if let spelling = object["operator"]?.stringValue {
+            guard let parsed = TriggerOperator(spelling: spelling) else {
+                throw ProposalStoreError.invalidArguments(
+                    prefix + "unknown operator “\(spelling)” — valid operators: ==, !=, <, <=, >, >= (or eq, ne, lt, le, gt, ge)."
+                )
+            }
+            op = parsed
+        } else {
+            op = nil
+        }
+        return .characteristic(accessoryId: accessoryId, characteristic: characteristic, value: value, op: op)
     }
 
     private static let recurrenceKeys: Set<String> = [
@@ -412,12 +567,21 @@ private struct Args {
             throw ProposalStoreError.invalidArguments(prefix + "characteristic is required (string).")
         }
         let service = object["service"]?.stringValue
+        let serviceIndex = try optionalInt(
+            object["serviceIndex"], name: prefix + "serviceIndex"
+        )
+        guard service == nil || serviceIndex == nil else {
+            throw ProposalStoreError.invalidArguments(
+                prefix + "pass one service selector — “service” or “serviceIndex”, never both."
+            )
+        }
         guard let value = Self.homeKitValue(object["value"]) else {
             throw ProposalStoreError.invalidArguments(prefix + "value must be a number, string, or boolean.")
         }
         return SceneActionSpec(
             accessoryId: accessoryId,
             service: service,
+            serviceIndex: serviceIndex,
             characteristic: characteristic,
             value: value
         )

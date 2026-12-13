@@ -43,11 +43,14 @@ public enum ProposalEvidenceCollector {
         return evidence.enumerated().map { index, item in
             guard index >= failureIndex else { return item }
             if index == failureIndex {
+                // The entry HomeKit rejected: write_failed, whatever the
+                // graph read back (a device may still apply a write it
+                // reported an error for — the error is the verdict).
                 guard let failureMessage else { return item }
                 return ProposalEvidence(
                     claim: item.claim,
                     observed: "\(item.observed) — HomeKit reported: \(failureMessage)",
-                    confirmed: false
+                    verification: .writeFailed
                 )
             }
             return ProposalEvidence(
@@ -185,8 +188,18 @@ public enum ProposalEvidenceCollector {
                     confirmed: false
                 )
             }
-            let current = scene.actions.map(SceneActionKey.init(action:))
-            let confirmed = add.allSatisfy { spec in current.contains(SceneActionKey(spec: spec)) }
+            guard let home = graph.homes.first(where: { $0.scenes.contains { $0.id == sceneId } }) else {
+                return ProposalEvidence(
+                    claim: subject("Scene", scene.name, sceneId) + " actions updated",
+                    observed: "Scene \(sceneId) not found after execution",
+                    confirmed: false
+                )
+            }
+            // The read-back confirms through the same canonical rule the diff
+            // ran — accessory id or name, service gang by resolved id,
+            // characteristic by type UUID or friendly name, value by magnitude.
+            let current = scene.actions.map { SceneActionKey(action: $0, resolvingIn: home) }
+            let confirmed = add.allSatisfy { spec in current.contains(SceneActionKey(spec: spec, resolvingIn: home)) }
                 && remove.allSatisfy { key in !current.contains(key) }
             let noun = scene.actions.count == 1 ? "action" : "actions"
             return ProposalEvidence(
@@ -390,6 +403,19 @@ public enum ProposalEvidenceCollector {
                 confirmed: accessory?.name == to
             )
 
+        case .renameService(_, let target, let to):
+            let accessory = graph.homes.flatMap(\.rooms).flatMap(\.accessories).first { $0.id == target.accessoryId }
+            let service = accessory?.services.first { $0.id == target.service }
+            let targetId = target.service ?? target.accessoryId
+            return ProposalEvidence(
+                claim: renameClaim(kind: "Service", resolved: service?.name, id: targetId, to: to),
+                observed: service.map {
+                    let index = $0.serviceIndex.map(String.init) ?? "?"
+                    return "Service “\($0.name)” (service_index \(index)) now named “\(to)”"
+                } ?? "Service \(targetId) not found after execution",
+                confirmed: service?.name == to
+            )
+
         case .identifyAccessory(_, let accessoryId):
             let stillPresent = contains(
                 accessoryId, in: graph.homes.flatMap(\.rooms).flatMap(\.accessories).map(\.id)
@@ -442,6 +468,38 @@ public enum ProposalEvidenceCollector {
                     ? "\(label) still present — delete did not take effect"
                     : "No accessory with id \(accessoryId) remains",
                 confirmed: !stillPresent
+            )
+
+        case .setAlias(let accessoryId, let serviceId, let alias):
+            // Aliases are Niles-local graph metadata (W5); the read-back is
+            // the alias table as the graph now carries it.
+            let accessory = graph.homes.flatMap(\.rooms).flatMap(\.accessories).first { $0.id == accessoryId }
+            let entry = graph.aliases.first { $0.accessoryId == accessoryId && $0.serviceId == serviceId }
+            let target: String
+            switch (accessory?.name, serviceId) {
+            case (let name?, let service?):
+                target = "\(name) (service \(service))"
+            case (let name?, nil):
+                target = name
+            case (nil, _):
+                target = accessoryId
+            }
+            return ProposalEvidence(
+                claim: "“\(alias)” aliases \(target)",
+                observed: entry.map { "“\($0.alias)” aliases \(target)" }
+                    ?? "No alias on \(target) after execution",
+                confirmed: entry?.alias == alias
+            )
+
+        case .removeAlias(let aliasId):
+            let entry = graph.aliases.first { $0.id == aliasId }
+            let label = entry.map { "“\($0.alias)”" } ?? "Alias \(aliasId)"
+            return ProposalEvidence(
+                claim: "\(label) is removed",
+                observed: entry == nil
+                    ? "No alias with id \(aliasId) remains"
+                    : "\(label) is still set — removal did not take effect",
+                confirmed: entry == nil
             )
 
         case .writeCharacteristic(_, let action):

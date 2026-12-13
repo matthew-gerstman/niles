@@ -94,7 +94,14 @@ extension ProposalPlanner {
                         + ResourceRegistry.createKinds.map(\.accept).joined(separator: ", ") + "."
                 )
             }
-            return (resolvedTool, raw)
+            var resolvedArguments = raw
+            if resolvedTool == "migrate_actions" && resolvedArguments["apply"] == nil {
+                // create(kind: "accessory-migration") means stage the
+                // rewrite — the create verb has no read spelling. The
+                // read-only plan is migrate_actions called directly.
+                resolvedArguments["apply"] = .bool(true)
+            }
+            return (resolvedTool, resolvedArguments)
         case "update":
             let entityId = try string("entityId")
             var args = raw

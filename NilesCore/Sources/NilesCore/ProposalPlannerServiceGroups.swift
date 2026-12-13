@@ -104,9 +104,18 @@ extension ProposalPlanner {
         var seen = Set<String>()
         let target = serviceIds.filter { seen.insert($0).inserted }
         let current = group.services.map(\.id)
-        let additions = target.filter { !current.contains($0) }
-        let removals = current.filter { !target.contains($0) }
-        if additions.isEmpty && removals.isEmpty {
+        // Membership carries no value — a service belongs to the group or it
+        // does not — so nothing pairs. The card still states the net effect:
+        // what changed, and how many members simply stay.
+        let net = ProposalNetChange.diff(
+            removals: current.filter { !target.contains($0) },
+            additions: target.filter { !current.contains($0) },
+            removalIdentity: { $0 },
+            additionIdentity: { $0 }
+        )
+        let removals = net.removed
+        let additions = net.added
+        guard !additions.isEmpty || !removals.isEmpty else {
             throw PlannerError.noChange("service group “\(group.name)” already has exactly these members.")
         }
         // The planner half of the cross-group rule the device resolver also
@@ -139,17 +148,22 @@ extension ProposalPlanner {
             }
         let unchanged = current.count - removals.count
         if unchanged > 0 {
-            let noun = unchanged == 1 ? "member" : "members"
-            card.append(ProposalCardLine(.plain, "\(unchanged) existing \(noun) unchanged."))
+            card.append(ProposalCardLine(
+                .plain, ProposalNetSummary.unchangedLine(unchanged, singular: "member", plural: "members")
+            ))
         }
         if let warning = windowCoveringCardLine(for: additions, in: home) {
             card.append(warning)
         }
 
+        let summaryParts = ProposalNetSummary.parts(
+            changed: 0, added: additions.count, removed: removals.count,
+            unchanged: unchanged, singular: "member", plural: "members"
+        )
         return Plan(
             tool: "set_service_group_members",
             title: "Update service group “\(group.name)”",
-            summary: "Update service group “\(group.name)” members (\(additions.count) added, \(removals.count) removed)",
+            summary: "Update service group “\(group.name)”: " + summaryParts.joined(separator: ", "),
             isDestructive: false,
             operations: [.setServiceGroupMembers(
                 homeId: home.id, groupId: group.id,

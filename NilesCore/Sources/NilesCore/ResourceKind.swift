@@ -37,6 +37,11 @@ public enum ResourceKind: String, Codable, CaseIterable, Sendable {
     case undo
     /// Wrapping 1–20 operations into one proposal (`stage_batch` wraps it).
     case batch
+    /// Migrating one accessory's references to another (`migrate_actions`
+    /// with apply: true wraps it) — an action resource like scene-execution:
+    /// `create(.accessoryMigration)` stages a proposal that, approved,
+    /// rewrites every visible scene action and readable trigger event.
+    case accessoryMigration = "accessory-migration"
 }
 
 /// Which of the five CRUD verbs a resource kind answers. A verb a kind lacks
@@ -93,22 +98,20 @@ public extension ResourceKind {
             .init(create: true, update: true, delete: true)
         case .deviceMap, .eventQuery:
             .init(list: true, get: true)
-        case .sceneExecution, .undo, .batch:
+        case .sceneExecution, .undo, .batch, .accessoryMigration:
             .init(create: true)
         }
     }
 
     /// Whether the core implements the kind today. `webhook` and
-    /// `event-query` landed with W4; `alias` and `device-map` remain
-    /// declared-but-unimplemented — the W5 extension points, each becoming
-    /// one registry entry — and the core refuses them by name until then.
+    /// `event-query` landed with W4; `alias` and `device-map` landed with
+    /// W5. Every parity kind is now implemented.
     var isImplemented: Bool {
         switch self {
         case .scene, .room, .zone, .serviceGroup, .trigger, .accessory,
-            .sceneExecution, .undo, .batch, .webhook, .eventQuery:
+            .sceneExecution, .undo, .batch, .webhook, .eventQuery,
+            .alias, .deviceMap, .accessoryMigration:
             true
-        case .alias, .deviceMap:
-            false
         }
     }
 }
@@ -145,10 +148,12 @@ public enum ResourceRegistry {
         CreateKind(accept: "group", resource: .serviceGroup, tool: "create_service_group"),
         CreateKind(accept: "timer", resource: .trigger, tool: "create_timer_trigger"),
         CreateKind(accept: "event", resource: .trigger, tool: "create_event_trigger"),
+        CreateKind(accept: "alias", resource: .alias, tool: "set_alias"),
         CreateKind(accept: "scene-execution", resource: .sceneExecution, tool: "execute_scene"),
         CreateKind(accept: "undo", resource: .undo, tool: "undo_proposal"),
         CreateKind(accept: "batch", resource: .batch, tool: "stage_batch"),
         CreateKind(accept: "webhook", resource: .webhook, tool: "create_webhook"),
+        CreateKind(accept: "accessory-migration", resource: .accessoryMigration, tool: "migrate_actions"),
     ]
 
     /// The per-type tool call a create-kind string resolves to, or nil for an
@@ -232,15 +237,26 @@ public enum ResourceRegistry {
         .accessory: [
             "rename", "delete", "rename_accessory", "remove_accessory",
             "identify_accessory", "assign_accessory_to_room",
-            "unblock_accessory", "write_characteristic",
+            "unblock_accessory", "write_characteristic", "rename_service",
+            // W3: the staged apply of migrate_actions rewrites scene
+            // actions and trigger events — an accessory-scoped mutation.
+            // The apply: false planning step is a read and stays out of
+            // this registry (like get_events).
+            "migrate_actions",
         ],
         .sceneExecution: ["execute_scene"],
         .undo: ["create"],
         .batch: ["stage_batch"],
+        // W3: the create-kind spelling of the migration — migrate_actions
+        // itself is claimed under .accessory above (its only implemented
+        // wrapper).
+        .accessoryMigration: ["migrate_actions"],
         // W4: webhook configuration stages through the store's webhook path
         // (its token argument never reaches a plan). `get_events` is a READ
         // tool over `event-query` — read tools bypass the pipeline and stay
         // out of this registry (see ResourceRegistryConsistencyTests).
         .webhook: ["create_webhook", "update_webhook", "delete_webhook"],
+        // W5: aliases are Niles-local graph metadata staged like any write.
+        .alias: ["set_alias", "update_alias", "remove_alias"],
     ]
 }

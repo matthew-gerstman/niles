@@ -14,9 +14,18 @@ extension ProposalPlanner {
         }
 
         let current = zone.roomIds
-        let additions = target.filter { !current.contains($0) }
-        let removals = current.filter { !target.contains($0) }
-        if additions.isEmpty && removals.isEmpty {
+        // Zone membership carries no value — a room either belongs or it does
+        // not — so the diff pairs nothing. The net effect is still what the
+        // card states: what moved, and how many rooms simply stay.
+        let net = ProposalNetChange.diff(
+            removals: current.filter { !target.contains($0) },
+            additions: target.filter { !current.contains($0) },
+            removalIdentity: { $0 },
+            additionIdentity: { $0 }
+        )
+        let additions = net.added
+        let removals = net.removed
+        guard !additions.isEmpty || !removals.isEmpty else {
             throw PlannerError.noChange("zone “\(zone.name)” already contains exactly these rooms.")
         }
 
@@ -44,20 +53,19 @@ extension ProposalPlanner {
             }
         // The spec's worked example: agents re-send the full membership, and
         // the card must show that the other rooms simply stay.
-        if removals.isEmpty {
-            let staying = current.filter { !additions.contains($0) }.compactMap { Self.room(id: $0, in: home)?.name }
-            if !staying.isEmpty {
-                let names = staying.joined(separator: ", ")
-                let verb = staying.count == 1 ? "stays" : "stay"
-                card.append(ProposalCardLine(.plain, "No rooms removed — \(names) \(verb)."))
-            }
+        let unchanged = current.count - removals.count
+        if unchanged > 0 {
+            card.append(ProposalCardLine(
+                .plain, ProposalNetSummary.unchangedLine(unchanged, singular: "room", plural: "rooms")
+            ))
         }
 
         return Plan(
             tool: "set_zone_rooms",
             title: Self.zoneTitle(zoneName: zone.name, additions: additions, removals: removals, home: home),
             summary: Self.zoneSummary(
-                zoneName: zone.name, additions: additions, removals: removals, home: home
+                zoneName: zone.name, additions: additions, removals: removals,
+                unchanged: unchanged, home: home
             ),
             isDestructive: false,
             operations: [.setZoneRooms(homeId: home.id, zoneId: zone.id, addRoomIds: additions, removeRoomIds: removals)],
@@ -76,14 +84,20 @@ extension ProposalPlanner {
         return "Update zone “\(zoneName)”"
     }
 
-    static func zoneSummary(zoneName: String, additions: [String], removals: [String], home: HomeGraph.Home) -> String {
+    static func zoneSummary(
+        zoneName: String, additions: [String], removals: [String], unchanged: Int, home: HomeGraph.Home
+    ) -> String {
         if additions.count == 1, removals.isEmpty {
             return "Add room “\(roomName(id: additions[0], home: home))” to zone “\(zoneName)”"
         }
         if removals.count == 1, additions.isEmpty {
             return "Remove room “\(roomName(id: removals[0], home: home))” from zone “\(zoneName)”"
         }
-        return "Update zone “\(zoneName)” membership (\(additions.count) added, \(removals.count) removed)"
+        let parts = ProposalNetSummary.parts(
+            changed: 0, added: additions.count, removed: removals.count,
+            unchanged: unchanged, singular: "room", plural: "rooms"
+        )
+        return "Update zone “\(zoneName)”: " + parts.joined(separator: ", ")
     }
 
     static func createZone(homeId: String, name: String, graph: HomeGraph) throws -> Plan {

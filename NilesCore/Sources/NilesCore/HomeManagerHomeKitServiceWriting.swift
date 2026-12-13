@@ -22,12 +22,22 @@ extension HomeManagerHomeKitService: HomeKitWriting {
     public func perform(_ operation: HomeKitOperation) async throws -> String? {
         // Webhook configuration is device-local — it never touches HomeKit
         // and needs no resolution; it saves to the local config store.
+        // Aliases are Niles-local metadata too — they apply to the alias
+        // store and never reach the device resolver or HomeKit (W5).
         switch operation {
         case .configureWebhook(let configuration):
             await webhookStore.save(configuration)
             return nil
         case .removeWebhook(let webhookId):
             await webhookStore.remove(id: webhookId)
+            return nil
+        case .setAlias(let accessoryId, let serviceId, let alias):
+            let entry = try await aliasStore.set(
+                accessoryId: accessoryId, serviceId: serviceId, alias: alias
+            )
+            return entry.id
+        case .removeAlias(let aliasId):
+            try await aliasStore.remove(aliasId: aliasId)
             return nil
         default:
             break
@@ -277,6 +287,19 @@ extension HomeManagerHomeKitService: HomeKitWriting {
             try await Self.updateName(try Self.accessory(accessoryId, in: home), to: to)
             return nil
 
+        case .renameService(let homeId, let accessoryId, let serviceId, let to):
+            let home = try Self.home(homeId, in: homes)
+            let accessory = try Self.accessory(accessoryId, in: home)
+            // The plan pinned the resolved service's id; re-resolve by id
+            // here — the same re-resolution every staged reference gets.
+            guard let service = accessory.services.first(where: { $0.uniqueIdentifier.uuidString == serviceId }) else {
+                throw HomeKitWriteError.objectMissing(
+                    "No service \(serviceId) on “\(accessory.name)”."
+                )
+            }
+            try await Self.updateName(service, to: to)
+            return nil
+
         case .identifyAccessory(let homeId, let accessoryId):
             let home = try Self.home(homeId, in: homes)
             try await Self.identify(try Self.accessory(accessoryId, in: home))
@@ -378,46 +401,109 @@ extension HomeManagerHomeKitService: HomeKitWriting {
         }
     }
 
-    /// Builds the trigger's events and, for presence triggers, the predicate
-    /// HomeKit requires to evaluate them. Presence events evaluate every home
-    /// user (`presenceUserType: .homeUsers`) — "someone is at home" vs.
-    /// "everyone is away" is the event type alone, never a location request.
+    /// Builds the trigger's events and the predicate HomeKit evaluates them
+    /// under (W1, spec art_nM0AhJg8). Exact-match characteristic events
+    /// carry their target value on the event itself and build no predicate —
+    /// the pre-W1 behavior. An event with an explicit non-equal operator
+    /// fires on any change of its characteristic and contributes a
+    /// comparison clause (`predicateForEvaluatingTrigger(_:relatedBy:
+    /// toValue:)`); multiple clauses AND via `NSCompoundPredicate`. Presence
+    /// events evaluate every home user (`presenceUserType: .homeUsers`) —
+    /// "someone is at home" vs. "everyone is away" is the event type alone,
+    /// never a location request — and never mix with the others (the
+    /// resolver refuses the mix).
     private static func events(_ resolved: [ResolvedEvent], in home: HMHome) throws -> ([HMEvent], NSPredicate?) {
         var events: [HMEvent] = []
-        var predicate: NSPredicate?
+        var clauses: [NSPredicate] = []
+        var presencePredicate: NSPredicate?
         for event in resolved {
             switch event {
-            case .characteristic(let id, _, let value):
+            case .characteristic(let id, _, let value, let op):
                 let characteristic = try Self.characteristic(id, in: home)
-                switch value {
-                case .number(let numeric):
-                    events.append(
-                        HMCharacteristicEvent<NSNumber>(
-                            characteristic: characteristic, triggerValue: try Self.numberValue(numeric)
+                if let op, op != .equal {
+                    // Threshold condition: the event part is "any change of
+                    // this characteristic"; the comparison clause decides
+                    // when the trigger actually fires. Strings may carry
+                    // !=; ordered operators are numeric-only (enforced at
+                    // resolution, re-checked here by value kind).
+                    events.append(HMCharacteristicEvent<NSNull>(characteristic: characteristic, triggerValue: nil))
+                    let operand: Any
+                    switch value {
+                    case .number(let numeric): operand = try Self.numberValue(numeric)
+                    case .string(let string): operand = string as NSString
+                    case .anyChange:
+                        throw HomeKitWriteError.invalidOperation(
+                            "Operator \(op.rawValue) needs a value to compare against."
                         )
-                    )
-                case .string(let string):
-                    events.append(
-                        HMCharacteristicEvent<NSString>(
-                            characteristic: characteristic, triggerValue: string as NSString
+                    }
+                    clauses.append(HMEventTrigger.predicateForEvaluatingTrigger(
+                        characteristic, relatedBy: op.comparisonOperator, toValue: operand
+                    ))
+                } else {
+                    // Exact match (operator omitted or ==): the trigger
+                    // value rides the event, no predicate.
+                    switch value {
+                    case .number(let numeric):
+                        events.append(
+                            HMCharacteristicEvent<NSNumber>(
+                                characteristic: characteristic, triggerValue: try Self.numberValue(numeric)
+                            )
                         )
-                    )
-                case .anyChange:
-                    // Nil trigger value: fires on any change of the
-                    // characteristic — the NSNull specialization the read
-                    // side enumerates.
-                    events.append(
-                        HMCharacteristicEvent<NSNull>(characteristic: characteristic, triggerValue: nil)
-                    )
+                    case .string(let string):
+                        events.append(
+                            HMCharacteristicEvent<NSString>(
+                                characteristic: characteristic, triggerValue: string as NSString
+                            )
+                        )
+                    case .anyChange:
+                        // Nil trigger value: fires on any change of the
+                        // characteristic — the NSNull specialization the
+                        // read side enumerates.
+                        events.append(
+                            HMCharacteristicEvent<NSNull>(characteristic: characteristic, triggerValue: nil)
+                        )
+                    }
                 }
+            case .significantTime(let significantEvent, let offsetMinutes):
+                var offset = DateComponents()
+                offset.minute = offsetMinutes
+                events.append(HMSignificantTimeEvent(
+                    significantEvent: significantEvent == .sunrise ? .sunrise : .sunset,
+                    offset: offsetMinutes == nil ? nil : offset
+                ))
+            case .duration(let seconds):
+                events.append(HMDurationEvent(duration: TimeInterval(seconds)))
+            case .programmableSwitch(_, _, _, let characteristicId, let press):
+                // W3: the button press is an exact-match characteristic
+                // event on programmable_switch_event — the trigger value
+                // rides the event (0 single, 1 double, 2 long), no
+                // predicate. The characteristic was pinned by id at
+                // resolution; re-resolve it like every staged reference.
+                let characteristic = try Self.characteristic(characteristicId, in: home)
+                events.append(HMCharacteristicEvent<NSNumber>(
+                    characteristic: characteristic,
+                    triggerValue: NSNumber(value: press.eventValue)
+                ))
             case .presence(let atHome):
                 let presence = HMPresenceEvent(
                     presenceEventType: atHome ? .atHome : .notAtHome,
                     presenceUserType: .homeUsers
                 )
-                predicate = HMEventTrigger.predicateForEvaluatingTrigger(withPresence: presence)
+                presencePredicate = HMEventTrigger.predicateForEvaluatingTrigger(withPresence: presence)
                 events.append(presence)
             }
+        }
+        // Presence keeps its dedicated predicate form; comparison clauses
+        // AND together. The two never mix in one trigger.
+        let predicate: NSPredicate?
+        if let presencePredicate {
+            predicate = presencePredicate
+        } else if clauses.count == 1 {
+            predicate = clauses[0]
+        } else if clauses.isEmpty {
+            predicate = nil
+        } else {
+            predicate = NSCompoundPredicate(andPredicateWithSubpredicates: clauses)
         }
         return (events, predicate)
     }
@@ -565,6 +651,7 @@ extension HomeManagerHomeKitService: HomeKitWriting {
                                 id: service.uniqueIdentifier.uuidString,
                                 name: service.name,
                                 serviceType: service.serviceType,
+                                serviceIndex: Self.labelIndex(of: service),
                                 characteristics: service.characteristics.map { characteristic in
                                     DeviceHomeView.Characteristic(
                                         id: characteristic.uniqueIdentifier.uuidString,
@@ -619,6 +706,14 @@ extension HomeManagerHomeKitService: HomeKitWriting {
     private static func updateName(_ group: HMServiceGroup, to name: String) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             group.updateName(name) { error in
+                if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+            }
+        }
+    }
+
+    private static func updateName(_ service: HMService, to name: String) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            service.updateName(name) { error in
                 if let error { continuation.resume(throwing: error) } else { continuation.resume() }
             }
         }

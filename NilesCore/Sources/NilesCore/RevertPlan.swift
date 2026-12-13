@@ -209,6 +209,23 @@ enum RevertPlanBuilder {
         case .renameAccessory(let homeId, let accessoryId, _):
             guard let prior = Self.accessories(in: graph).first(where: { $0.id == accessoryId })?.name else { return nil }
             return BuiltRevert(operations: [.renameAccessory(homeId: homeId, accessoryId: accessoryId, to: prior)], memberRestore: nil, recreatedNames: [])
+        case .renameService(let homeId, let target, _):
+            // Swap-undo: rename the same service back to its prior name.
+            // The target already carries the pinned service id, so the
+            // revert re-addresses the exact gang it renamed.
+            guard let prior = Self.accessories(in: graph).first(where: { $0.id == target.accessoryId })?
+                .services.first(where: { $0.id == target.service })?.name
+            else { return nil }
+            return BuiltRevert(
+                operations: [.renameService(
+                    homeId: homeId,
+                    target: ServiceRefSpec(
+                        accessoryId: target.accessoryId, service: target.service, serviceIndex: nil
+                    ),
+                    to: prior
+                )],
+                memberRestore: nil, recreatedNames: []
+            )
 
         // Deletes revert to re-creating the object (same name) and
         // restoring its prior membership. The re-created object gets a
@@ -299,15 +316,32 @@ enum RevertPlanBuilder {
                 memberRestore: nil, recreatedNames: []
             )
         case .setSceneActions(let homeId, let sceneId, let add, let remove):
-            guard let scene = home?.scenes.first(where: { $0.id == sceneId }) else { return nil }
+            // The pre-execution home that holds the scene: its rows are what
+            // the removal keys were staged from.
+            guard let sourceHome = graph.homes.first(where: { $0.scenes.contains { $0.id == sceneId } }),
+                let scene = sourceHome.scenes.first(where: { $0.id == sceneId })
+            else { return nil }
             let removedKeys = Set(remove)
-            let removedActions = scene.actions.filter { removedKeys.contains(SceneActionKey(action: $0)) }
+            // Removal matching runs the same canonical rule the plan staged
+            // with — accessory id or name, characteristic type or name, value
+            // by magnitude — so an undo finds the rows it means.
+            let removedActions = scene.actions.filter {
+                removedKeys.contains(SceneActionKey(action: $0, resolvingIn: sourceHome))
+            }
             guard let removedSpecs = Self.sceneSpecs(from: removedActions), removedSpecs.count == removedActions.count
             else { return nil }
+            // Rows execution added are keyed from the post-execution graph:
+            // they carry the resolved service ids the executor pinned, so a
+            // spec-spelled key (unresolved) would miss them and the undo
+            // would leave the added rows in place.
+            let addedKeys: [SceneActionKey] = postGraph.homes
+                .first(where: { $0.scenes.contains { $0.id == sceneId } })
+                .map { postHome in add.map { SceneActionKey(spec: $0, resolvingIn: postHome) } }
+                ?? []
             return BuiltRevert(
                 operations: [.setSceneActions(
                     homeId: homeId, sceneId: sceneId,
-                    add: removedSpecs, remove: add.map(SceneActionKey.init(spec:))
+                    add: removedSpecs, remove: addedKeys
                 )],
                 memberRestore: nil, recreatedNames: []
             )
@@ -353,6 +387,7 @@ enum RevertPlanBuilder {
             return BuiltRevert(
                 operations: [.writeCharacteristic(homeId: homeId, action: SceneActionSpec(
                     accessoryId: action.accessoryId, service: action.service,
+                    serviceIndex: action.serviceIndex,
                     characteristic: action.characteristic, value: prior
                 ))],
                 memberRestore: nil, recreatedNames: []
@@ -361,6 +396,33 @@ enum RevertPlanBuilder {
             guard let priorRoom = postExecutionRoom(of: accessoryId, in: graph) else { return nil }
             return BuiltRevert(
                 operations: [.assignAccessoryToRoom(homeId: homeId, accessoryId: accessoryId, roomId: priorRoom)],
+                memberRestore: nil, recreatedNames: []
+            )
+
+        // Aliases are Niles-local graph metadata; the prior alias layer of
+        // the pre-execution graph is the recorded prior state. A set on a
+        // target with no prior alias reverts to removing the created entry
+        // (by the id execution returned); a set over an existing alias
+        // reverts to the prior text (same target, same id); a removal
+        // reverts to re-setting the prior entry.
+        case .setAlias(let accessoryId, let serviceId, _):
+            if let prior = graph.aliases.first(where: { $0.accessoryId == accessoryId && $0.serviceId == serviceId }) {
+                return BuiltRevert(
+                    operations: [.setAlias(accessoryId: accessoryId, serviceId: serviceId, alias: prior.alias)],
+                    memberRestore: nil, recreatedNames: []
+                )
+            }
+            guard let id = createdId else { return nil }
+            return BuiltRevert(
+                operations: [.removeAlias(aliasId: id)],
+                memberRestore: nil, recreatedNames: []
+            )
+        case .removeAlias(let aliasId):
+            guard let prior = graph.aliases.first(where: { $0.id == aliasId }) else { return nil }
+            return BuiltRevert(
+                operations: [.setAlias(
+                    accessoryId: prior.accessoryId, serviceId: prior.serviceId, alias: prior.alias
+                )],
                 memberRestore: nil, recreatedNames: []
             )
 
@@ -407,8 +469,12 @@ enum RevertPlanBuilder {
         var specs: [SceneActionSpec] = []
         for action in actions {
             guard let accessoryId = action.accessoryId else { return nil }
+            // The selector read-back fields ride the revert: a restored
+            // action re-addresses the same gang via its pinned service id
+            // spelling (serviceIndex when the read-back carried one).
             specs.append(SceneActionSpec(
                 accessoryId: accessoryId, service: action.service,
+                serviceIndex: action.serviceIndex,
                 characteristic: action.characteristic,
                 value: HomeKitValue(rendered: action.valueDescription)
             ))
@@ -426,9 +492,36 @@ enum RevertPlanBuilder {
                 guard let accessoryId = event.accessoryId, let characteristic = event.characteristicType else {
                     return nil
                 }
+                let op = event.op.flatMap(TriggerOperator.init(rawValue:))
                 specs.append(.characteristic(
                     accessoryId: accessoryId, characteristic: characteristic,
-                    value: event.valueDescription.map { HomeKitValue(rendered: $0) }
+                    value: event.valueDescription.map { HomeKitValue(rendered: $0) },
+                    op: op == .equal ? nil : op
+                ))
+            case "significantTime":
+                // The kind marker rides `characteristicType` in the canonical
+                // key; a graph ref carries it in `valueDescription`.
+                guard let name = event.valueDescription,
+                    let kind = SignificantTimeEventKind(rawValue: name)
+                else { return nil }
+                specs.append(.significantTime(significantEvent: kind, offsetMinutes: event.offsetMinutes))
+            case "duration":
+                guard let rendered = event.valueDescription, let seconds = Int(rendered) else { return nil }
+                specs.append(.duration(seconds: seconds))
+            case TriggerEventSpec.programmableSwitchKind:
+                // The read-back pins accessory and press; the selector
+                // spelling re-resolves from the pinned service index at
+                // planning (the same read-back-driven revert every
+                // selector-addressed write uses).
+                guard let accessoryId = event.accessoryId,
+                    let raw = event.valueDescription.flatMap(Int.init),
+                    let press = TriggerEventSpec.press(forEventValue: raw)
+                else { return nil }
+                specs.append(.programmableSwitch(
+                    accessoryId: accessoryId,
+                    service: nil,
+                    serviceIndex: event.serviceIndex,
+                    press: press
                 ))
             default:
                 return nil
