@@ -8,6 +8,16 @@ import AppKit
     private let popover = NSPopover()
     private let view = InboxViewController()
     private weak var host: NSObject?
+    private let bowTie: NSImage? = {
+        let bundle = Bundle(for: StatusItemController.self)
+        guard let url = bundle.url(forResource: "PleatedBowTie", withExtension: "svg"),
+              let image = NSImage(contentsOf: url) else {
+            return NSImage(systemSymbolName: "house.fill", accessibilityDescription: "Niles")
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = "Niles"
+        return image
+    }()
 
     @objc public func startWithDelegate(_ delegate: NSObject) {
         host = delegate
@@ -26,7 +36,7 @@ import AppKit
         item.button?.target = self
         item.button?.action = #selector(toggle)
         item.button?.imagePosition = .imageLeading
-        item.button?.image = NSImage(systemSymbolName: "house.fill", accessibilityDescription: "Niles")
+        item.button?.image = bowTie
         view.send = { [weak self] action in self?.send(action) }
         view.resize = { [weak self] size in
             guard let self, self.popover.contentSize != size else { return }
@@ -73,9 +83,12 @@ import AppKit
         let busy = inbox.busyID != nil
         let count = inbox.pending.filter { $0.id != inbox.busyID }.count
         let warning = ["failed", "denied", "restricted"].contains(inbox.access)
-        let symbol = busy ? "list.bullet.below.rectangle" : warning ? "exclamationmark.house.fill" : "house.fill"
-        item?.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Niles")
-            ?? NSImage(systemSymbolName: "house", accessibilityDescription: "Niles")
+        if busy || warning {
+            let symbol = busy ? "list.bullet.below.rectangle" : "exclamationmark.triangle.fill"
+            item?.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Niles") ?? bowTie
+        } else {
+            item?.button?.image = bowTie
+        }
         item?.button?.title = count == 0 ? "" : " \(count)"
         let description = count == 1 ? "1 request" : "\(count) requests"
         item?.button?.setAccessibilityLabel(busy ? "Niles, working" : "Niles, \(description) to review")
