@@ -1,17 +1,9 @@
 import Foundation
 import HomeKit
 
-/// HomeKit's own push channel for home events: delegate conformances on the
-/// home manager and every accessory, feeding the event store. Before W4 the
-/// repo observed nothing — the poll diff (`HomeEventDiff`, driven by the
-/// 1-second poll) was the only capture. Delegates give the same three
-/// observations at HomeKit's own latency; the event store deduplicates the
-/// overlap (both paths can report one observation seconds apart).
-///
-/// Untestable by construction — HomeKit is absent from the macOS SDK and
-/// the test fixtures never touch `HMHomeManager` — so this class stays
-/// thin: every interesting decision (dedupe, capping, gap honesty) lives in
-/// the store and diff this feeds.
+/// Accessory notifications supply characteristic changes and reachability.
+/// Scene timestamps are observed separately by the phone's snapshot diff.
+/// The Mac relies on these callbacks and does not poll the home.
 ///
 /// Delegate callbacks arrive on HomeKit's queues, so the mutable attachment
 /// state sits behind a lock; `@unchecked Sendable` names that promise.
@@ -22,8 +14,11 @@ final class HomeManagerEventObserver: NSObject, HMHomeManagerDelegate, HMAccesso
     private var attachedAccessories: Set<UUID> = []
     private weak var manager: HMHomeManager?
 
-    init(store: HomeEventStore) {
+    private let subscribe: Bool
+
+    init(store: HomeEventStore, subscribe: Bool = false) {
         self.store = store
+        self.subscribe = subscribe
     }
 
     // MARK: - Attachment
@@ -34,9 +29,13 @@ final class HomeManagerEventObserver: NSObject, HMHomeManagerDelegate, HMAccesso
         self.manager = manager
         manager.delegate = self
         for home in manager.homes {
-            for accessory in home.accessories where !lock.withLock({ attachedAccessories.contains(accessory.uniqueIdentifier) }) {
+            for accessory in home.accessories {
                 accessory.delegate = self
-                lock.withLock { attachedAccessories.insert(accessory.uniqueIdentifier) }
+                guard subscribe, lock.withLock({ attachedAccessories.insert(accessory.uniqueIdentifier).inserted }) else { continue }
+                for ref in accessory.services.flatMap(\.characteristics)
+                where ref.properties.contains(HMCharacteristicPropertySupportsEventNotification) && !ref.isNotificationEnabled {
+                    ref.enableNotification(true) { _ in }
+                }
             }
         }
     }

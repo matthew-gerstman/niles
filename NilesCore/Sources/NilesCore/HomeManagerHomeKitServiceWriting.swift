@@ -22,22 +22,12 @@ extension HomeManagerHomeKitService: HomeKitWriting {
     public func perform(_ operation: HomeKitOperation) async throws -> String? {
         // Webhook configuration is device-local — it never touches HomeKit
         // and needs no resolution; it saves to the local config store.
-        // Aliases are Niles-local metadata too — they apply to the alias
-        // store and never reach the device resolver or HomeKit (W5).
         switch operation {
         case .configureWebhook(let configuration):
             await webhookStore.save(configuration)
             return nil
         case .removeWebhook(let webhookId):
             await webhookStore.remove(id: webhookId)
-            return nil
-        case .setAlias(let accessoryId, let serviceId, let alias):
-            let entry = try await aliasStore.set(
-                accessoryId: accessoryId, serviceId: serviceId, alias: alias
-            )
-            return entry.id
-        case .removeAlias(let aliasId):
-            try await aliasStore.remove(aliasId: aliasId)
             return nil
         default:
             break
@@ -154,7 +144,7 @@ extension HomeManagerHomeKitService: HomeKitWriting {
                 // say which service and which group.
                 try await Self.add(try Self.service(serviceId, in: home), to: group, groupName: name)
             }
-            return try await group.uniqueIdentifier.uuidString
+            return group.uniqueIdentifier.uuidString
 
         case .updateServiceGroupMembers(let homeId, let groupId, let addServiceIds, let removeServiceIds):
             let home = try Self.home(homeId, in: homes)
@@ -251,31 +241,23 @@ extension HomeManagerHomeKitService: HomeKitWriting {
             try await Self.setEnabled(try Self.trigger(triggerId, in: home), to: enabled)
             return nil
 
-        case .replaceTimerTrigger(let homeId, let triggerId, let fireDate, let recurrence, let wasEnabled, _):
+        case .updateTimerTrigger(let homeId, let triggerId, let fireDate, let recurrence):
             let home = try Self.home(homeId, in: homes)
-            // Preserve the linked scenes the old trigger ran — a schedule
-            // change must not silently unlink them.
-            let old = try Self.trigger(triggerId, in: home)
-            guard let oldTimer = old as? HMTimerTrigger else {
-                throw HomeKitWriteError.invalidOperation(
-                    "Trigger “\(old.name)” is not a timer trigger; it has no fire date."
-                )
+            guard let timer = try Self.trigger(triggerId, in: home) as? HMTimerTrigger else {
+                throw HomeKitWriteError.invalidOperation("This automation has no timer schedule.")
             }
-            let linkedSets = oldTimer.actionSets
-            let newTrigger = HMTimerTrigger(name: old.name, fireDate: fireDate, recurrence: recurrence)
-            // Remove first: adding a same-named trigger before the old one
-            // is gone could collide. A failure here leaves the old schedule
-            // intact only if it happened before the remove; after it, the
-            // proposal records .failed with partial evidence (forward-only).
-            try await home.removeTrigger(oldTimer)
-            try await Self.add(newTrigger, to: home)
-            for actionSet in linkedSets {
-                try await Self.add(actionSet, to: newTrigger)
+            // Preserve HomeKit identity, scene links, and enabled state.
+            if timer.fireDate != fireDate { try await timer.updateFireDate(fireDate) }
+            if Self.recurrenceValues(from: timer.recurrence) != Self.recurrenceValues(from: recurrence) {
+                try await timer.updateRecurrence(recurrence)
             }
-            // Restoring a state the human already approved is the one place
-            // a device write arms a trigger; it is not arming on create.
-            try await Self.setEnabled(newTrigger, to: wasEnabled)
-            return newTrigger.uniqueIdentifier.uuidString
+            return nil
+
+        case .renameTrigger(let homeId, let triggerId, let name):
+            let home = try Self.home(homeId, in: homes)
+            let trigger = try Self.trigger(triggerId, in: home)
+            try await trigger.updateName(name)
+            return nil
 
         case .removeTrigger(let homeId, let triggerId):
             let home = try Self.home(homeId, in: homes)
@@ -285,6 +267,16 @@ extension HomeManagerHomeKitService: HomeKitWriting {
         case .renameAccessory(let homeId, let accessoryId, let to):
             let home = try Self.home(homeId, in: homes)
             try await Self.updateName(try Self.accessory(accessoryId, in: home), to: to)
+            return nil
+
+        case .setDisplayType(let homeId, let accessoryId, let serviceId, let type):
+            let home = try Self.home(homeId, in: homes)
+            let accessory = try Self.accessory(accessoryId, in: home)
+            guard let service = accessory.services.first(where: { $0.uniqueIdentifier.uuidString == serviceId }),
+                  [HMServiceTypeSwitch, HMServiceTypeOutlet].contains(service.serviceType) else {
+                throw HomeKitWriteError.objectMissing("The reviewed switch or outlet is no longer available.")
+            }
+            try await service.updateAssociatedServiceType(type)
             return nil
 
         case .renameService(let homeId, let accessoryId, let serviceId, let to):
@@ -484,6 +476,15 @@ extension HomeManagerHomeKitService: HomeKitWriting {
                     characteristic: characteristic,
                     triggerValue: NSNumber(value: press.eventValue)
                 ))
+            case .transition(let change):
+                let transition: HMPresenceEventType = switch change.transition {
+                case .everyEntry: .everyEntry
+                case .everyExit: .everyExit
+                case .firstEntry: .firstEntry
+                case .lastExit: .lastExit
+                }
+                events.append(HMPresenceEvent(presenceEventType: transition,
+                    presenceUserType: change.users == .currentUser ? .currentUser : .homeUsers))
             case .presence(let atHome):
                 let presence = HMPresenceEvent(
                     presenceEventType: atHome ? .atHome : .notAtHome,
@@ -535,7 +536,7 @@ extension HomeManagerHomeKitService: HomeKitWriting {
     }
 
     private static func room(_ id: String, in home: HMHome) throws -> HMRoom {
-        guard let room = home.rooms.first(where: { $0.uniqueIdentifier.uuidString == id }) else {
+        guard let room = (home.rooms + [home.roomForEntireHome()]).first(where: { $0.uniqueIdentifier.uuidString == id }) else {
             throw HomeKitWriteError.objectMissing("No room \(id).")
         }
         return room
@@ -603,7 +604,7 @@ extension HomeManagerHomeKitService: HomeKitWriting {
             DeviceHomeView.Home(
                 id: home.uniqueIdentifier.uuidString,
                 name: home.name,
-                rooms: home.rooms.map { room in
+                rooms: (home.rooms + [home.roomForEntireHome()]).map { room in
                     DeviceHomeView.Room(
                         id: room.uniqueIdentifier.uuidString,
                         name: room.name,
@@ -658,7 +659,8 @@ extension HomeManagerHomeKitService: HomeKitWriting {
                                         type: characteristic.characteristicType,
                                         name: characteristic.localizedDescription,
                                         kind: DeviceHomeView.ValueKind(format: characteristic.metadata?.format),
-                                        metadata: Self.characteristicMetadata(from: characteristic.metadata)
+                                        metadata: Self.characteristicMetadata(from: characteristic.metadata),
+                                        writable: characteristic.properties.contains(HMCharacteristicPropertyWritable)
                                     )
                                 }
                             )

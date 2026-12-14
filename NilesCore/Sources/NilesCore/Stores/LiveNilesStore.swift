@@ -274,7 +274,7 @@ public final class LiveNilesStore {
             // The queue screen surfaces the webhook circuit breaker's state
             // (armed, or tripped with the reason and a manual reset).
             if let webhooks {
-                await queue.applyBreakerState(await webhooks.breakerState)
+                queue.applyBreakerState(await webhooks.breakerState)
             } else {
                 queue.applyBreakerState(nil)
             }

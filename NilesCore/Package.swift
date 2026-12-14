@@ -8,11 +8,13 @@ import PackageDescription
 /// `Value` type never appears in the app-facing API.
 let package = Package(
     name: "NilesCore",
-    // iOS 17 is the app's floor. Standalone verification builds against the
-    // iOS Simulator SDK via a destination file — HomeKit does not exist in
-    // the macOS SDK, so there is no meaningful Mac-host build of this
-    // package.
-    platforms: [.iOS(.v17)],
+    // iOS 17 is the app's floor; macOS 14 is the Mac Catalyst floor the W6
+    // menubar target builds against (Catalyst derives its platform from the
+    // package's macOS entry — without it the package refuses the Catalyst
+    // destination). There is still no meaningful standalone macOS-HOST build
+    // of this package: HomeKit does not exist in the macOS SDK, so the
+    // package only ever compiles through an iOS or Mac Catalyst destination.
+    platforms: [.iOS(.v17), .macOS(.v14)],
     products: [
         // Static: the single app consumer embeds NilesCore's code directly in
         // its binary. Dynamic linking here shipped a device build whose bundle
@@ -34,11 +36,11 @@ let package = Package(
             dependencies: [.product(name: "MCP", package: "swift-sdk")]
         ),
         // The staging-validation suite (PR #15's validation-test pattern):
-        // pure fixtures over FakeHomeKitService — no HMHomeManager. The
-        // package has no CI; run against the iOS Simulator SDK (HomeKit is
-        // not in the macOS SDK):
+        // pure fixtures over FakeHomeKitService — no HMHomeManager. CI runs
+        // the suite against the iOS Simulator SDK (HomeKit is not in the
+        // macOS SDK — see .github/workflows/ci.yml):
         //   xcodebuild test -scheme NilesCore \
-        //     -destination 'platform=iOS Simulator,name=iPhone 17'
+        //     -destination 'platform=iOS Simulator,name=iPhone 16'
         .testTarget(
             name: "NilesCoreTests",
             dependencies: ["NilesCore"]

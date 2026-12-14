@@ -69,15 +69,15 @@ public enum ProposalEvidenceCollector {
         webhooks: [WebhookConfiguration] = []
     ) -> ProposalEvidence {
         switch operation {
-        case .addRoom(_, let name):
-            let rooms = graph.homes.flatMap(\.rooms)
-            let room = createdId.flatMap { id in rooms.first { $0.id == id } } ?? rooms.first { $0.name == name }
+        case .addRoom(let homeID, let name):
+            let rooms = graph.homes.first(where: { $0.id == homeID })?.rooms ?? []
+            let room = rooms.first { row in createdId.map { row.id == $0 } ?? (row.name == name) }
             let noun = room.map { $0.accessories.count == 1 ? "accessory" : "accessories" } ?? ""
             return ProposalEvidence(
                 claim: "Room “\(name)” exists",
                 observed: room.map { "Room “\($0.name)” contains \($0.accessories.count) \(noun)" }
                     ?? "Room “\(name)” not found after execution",
-                confirmed: room != nil
+                confirmed: room?.name == name
             )
 
         case .renameRoom(_, let roomId, let to):
@@ -123,9 +123,9 @@ public enum ProposalEvidenceCollector {
                 observed: observed, confirmed: confirmed
             )
 
-        case .createZone(_, let name):
-            let zones = graph.homes.flatMap(\.zones)
-            let zone = createdId.flatMap { id in zones.first { $0.id == id } } ?? zones.first { $0.name == name }
+        case .createZone(let homeID, let name):
+            let zones = graph.homes.first(where: { $0.id == homeID })?.zones ?? []
+            let zone = zones.first { row in createdId.map { row.id == $0 } ?? (row.name == name) }
             if zone == nil, let createdId, Self.removedLaterInBatch(createdId, after: batchIndex, in: batch) {
                 return ProposalEvidence(
                     claim: "Zone \(createdId) exists",
@@ -169,15 +169,20 @@ public enum ProposalEvidenceCollector {
                 confirmed: !stillPresent
             )
 
-        case .addActionSet(_, let name, _):
-            let scenes = graph.homes.flatMap(\.scenes)
-            let scene = createdId.flatMap { id in scenes.first { $0.id == id } } ?? scenes.first { $0.name == name }
+        case .addActionSet(let homeID, let name, let actions):
+            let scenes = graph.homes.first(where: { $0.id == homeID })?.scenes ?? []
+            let scene = scenes.first { row in createdId.map { row.id == $0 } ?? (row.name == name) }
             let noun = scene.map { $0.actions.count == 1 ? "action" : "actions" } ?? ""
             return ProposalEvidence(
                 claim: "Scene “\(name)” exists",
                 observed: scene.map { "Scene “\($0.name)” holds \($0.actions.count) \(noun)" }
                     ?? "Scene “\(name)” not found after execution",
-                confirmed: scene != nil
+                confirmed: scene.map { row in
+                    guard let home = graph.homes.first(where: { $0.id == homeID }) else { return false }
+                    let actual = row.actions.map { SceneActionKey(action: $0, resolvingIn: home) }
+                    let expected = actions.map { SceneActionKey(spec: $0, resolvingIn: home) }
+                    return row.name == name && actual.count == expected.count && Set(actual) == Set(expected)
+                } ?? false
             )
 
         case .setSceneActions(_, let sceneId, let add, let remove):
@@ -253,16 +258,16 @@ public enum ProposalEvidenceCollector {
                 confirmed: true
             )
 
-        case .addServiceGroup(_, let name, let serviceIds):
-            let groups = graph.homes.flatMap(\.serviceGroups)
-            let group = createdId.flatMap { id in groups.first { $0.id == id } } ?? groups.first { $0.name == name }
+        case .addServiceGroup(let homeID, let name, let serviceIds):
+            let groups = graph.homes.first(where: { $0.id == homeID })?.serviceGroups ?? []
+            let group = groups.first { row in createdId.map { row.id == $0 } ?? (row.name == name) }
             let noun = group.map { $0.services.count == 1 ? "service" : "services" } ?? ""
             let expected = serviceIds.isEmpty ? "" : " — expected \(serviceIds.count) \(serviceIds.count == 1 ? "member" : "members")"
             return ProposalEvidence(
                 claim: "Service group “\(name)” exists",
                 observed: group.map { "Group “\($0.name)” holds \($0.services.count) \(noun)\(expected)" }
                     ?? "Service group “\(name)” not found after execution",
-                confirmed: group != nil && (serviceIds.isEmpty || group!.services.count == serviceIds.count)
+                confirmed: group?.name == name && group.map { Set($0.services.map(\.id)) == Set(serviceIds) } == true
             )
 
         case .setServiceGroupMembers(_, let groupId, let addServiceIds, let removeServiceIds):
@@ -307,17 +312,24 @@ public enum ProposalEvidenceCollector {
                 confirmed: !stillPresent
             )
 
-        case .addTimerTrigger(_, let name, let fireDate, let recurrence, let sceneId):
+        case .addTimerTrigger(let homeID, let name, let fireDate, let recurrence, let sceneId):
             return triggerCreatedEvidence(
                 claim: "Timer trigger “\(name)” exists (disabled)",
-                name: name, createdId: createdId, sceneId: sceneId, graph: graph
-            )
+                homeID: homeID, name: name, createdId: createdId, sceneId: sceneId, graph: graph
+            ) { _, trigger in
+                guard case .timer(let date, let repeatRule) = trigger.detail else { return false }
+                return abs(date.timeIntervalSince(fireDate)) < 1 && repeatRule == recurrence
+            }
 
-        case .addEventTrigger(_, let name, _, _, _, let sceneId):
+        case .addEventTrigger(let homeID, let name, let events, let end, let once, let sceneId):
             return triggerCreatedEvidence(
                 claim: "Event trigger “\(name)” exists (disabled)",
-                name: name, createdId: createdId, sceneId: sceneId, graph: graph
-            )
+                homeID: homeID, name: name, createdId: createdId, sceneId: sceneId, graph: graph
+            ) { home, trigger in
+                guard case .event(let detail) = trigger.detail else { return false }
+                return matches(events, detail.events, in: home) && matches(end, detail.endEvents ?? [], in: home)
+                    && detail.executeOnce == once
+            }
 
         case .setTriggerEnabled(_, let triggerId, let enabled):
             return triggerStateEvidence(triggerId: triggerId, expected: enabled, graph: graph)
@@ -347,7 +359,7 @@ public enum ProposalEvidenceCollector {
             )
 
         case .updateEventTrigger(
-            _, let triggerId, let events, _, _, _, let sceneId
+            _, let triggerId, let events, let end, let recurrences, let once, let sceneId
         ):
             // Read-back for a declarative edit: the trigger exists, is still
             // an event trigger, and now watches exactly the proposed events
@@ -370,9 +382,14 @@ public enum ProposalEvidenceCollector {
                 )
             }
             let currentEvents = detail.events
-            let currentKeys = Set(currentEvents.map { $0.canonicalKey(in: home) })
-            let eventsConfirmed = events.allSatisfy { currentKeys.contains($0.canonicalKey(in: home)) }
-            let sceneConfirmed = sceneId.map { trigger.linkedSceneIds.contains($0) } ?? true
+            let eventsConfirmed = matches(events, currentEvents, in: home)
+                && (end.map { matches($0, detail.endEvents ?? [], in: home) } ?? true)
+                && (recurrences.map { requested in
+                    guard let actual = detail.recurrences else { return false }
+                    return Set(requested) == Set(actual)
+                } ?? true)
+                && (once.map { $0 == detail.executeOnce } ?? true)
+            let sceneConfirmed = sceneId.map { trigger.linkedSceneIds == [$0] } ?? true
             let confirmed = eventsConfirmed && sceneConfirmed
             let state = trigger.isEnabled ? "enabled" : "disabled"
             return ProposalEvidence(
@@ -383,6 +400,10 @@ public enum ProposalEvidenceCollector {
                 confirmed: confirmed
             )
 
+        case .renameTrigger(let homeId, let triggerId, let target):
+            let actual = graph.homes.first(where: { $0.id == homeId })?.triggers.first(where: { $0.id == triggerId })?.name
+            return ProposalEvidence(claim: "Rename automation to \(target)", observed: actual ?? "Automation missing",
+                                    confirmed: actual == target)
         case .removeTrigger(_, let triggerId):
             let stillPresent = contains(triggerId, in: graph.homes.flatMap(\.triggers).map(\.id))
             let label = subject("Trigger", triggerName(triggerId, graph: graph), triggerId)
@@ -403,6 +424,12 @@ public enum ProposalEvidenceCollector {
                 confirmed: accessory?.name == to
             )
 
+        case .setDisplayType(let homeId, let accessoryId, let serviceId, let type):
+            let service = graph.homes.first(where: { $0.id == homeId })?.rooms.flatMap(\.accessories)
+                .first(where: { $0.id == accessoryId })?.services.first(where: { $0.id == serviceId })
+            return ProposalEvidence(claim: "Display as \(ProposalPlanner.displayName(type))",
+                observed: service.map { "\($0.name) displays as \(ProposalPlanner.displayName($0.associatedServiceType))" }
+                    ?? "Service missing", confirmed: service != nil && service?.associatedServiceType == type)
         case .renameService(_, let target, let to):
             let accessory = graph.homes.flatMap(\.rooms).flatMap(\.accessories).first { $0.id == target.accessoryId }
             let service = accessory?.services.first { $0.id == target.service }
@@ -470,38 +497,6 @@ public enum ProposalEvidenceCollector {
                 confirmed: !stillPresent
             )
 
-        case .setAlias(let accessoryId, let serviceId, let alias):
-            // Aliases are Niles-local graph metadata (W5); the read-back is
-            // the alias table as the graph now carries it.
-            let accessory = graph.homes.flatMap(\.rooms).flatMap(\.accessories).first { $0.id == accessoryId }
-            let entry = graph.aliases.first { $0.accessoryId == accessoryId && $0.serviceId == serviceId }
-            let target: String
-            switch (accessory?.name, serviceId) {
-            case (let name?, let service?):
-                target = "\(name) (service \(service))"
-            case (let name?, nil):
-                target = name
-            case (nil, _):
-                target = accessoryId
-            }
-            return ProposalEvidence(
-                claim: "“\(alias)” aliases \(target)",
-                observed: entry.map { "“\($0.alias)” aliases \(target)" }
-                    ?? "No alias on \(target) after execution",
-                confirmed: entry?.alias == alias
-            )
-
-        case .removeAlias(let aliasId):
-            let entry = graph.aliases.first { $0.id == aliasId }
-            let label = entry.map { "“\($0.alias)”" } ?? "Alias \(aliasId)"
-            return ProposalEvidence(
-                claim: "\(label) is removed",
-                observed: entry == nil
-                    ? "No alias with id \(aliasId) remains"
-                    : "\(label) is still set — removal did not take effect",
-                confirmed: entry == nil
-            )
-
         case .writeCharacteristic(_, let action):
             let accessory = graph.homes.flatMap(\.rooms).flatMap(\.accessories).first { $0.id == action.accessoryId }
             let ref = accessory?.characteristic(action.characteristic, service: action.service)
@@ -541,15 +536,20 @@ public enum ProposalEvidenceCollector {
     /// Read-back for a created trigger: it must exist, still be disabled
     /// (the locked rule — creation never arms), and any referenced scene
     /// must exist in the same graph.
+    private static func matches(_ expected: [TriggerEventSpec], _ observed: [HomeGraph.EventRef], in home: HomeGraph.Home) -> Bool {
+        expected.count == observed.count &&
+            Set(expected.map { $0.canonicalKey(in: home) }) == Set(observed.map { $0.canonicalKey(in: home) })
+    }
+
     private static func triggerCreatedEvidence(
-        claim: String, name: String, createdId: String?, sceneId: String?, graph: HomeGraph
+        claim: String, homeID: String, name: String, createdId: String?, sceneId: String?, graph: HomeGraph,
+        matches: (HomeGraph.Home, HomeGraph.Trigger) -> Bool
     ) -> ProposalEvidence {
-        let triggers = graph.homes.flatMap(\.triggers)
-        let trigger = createdId.flatMap { id in triggers.first { $0.id == id } } ?? triggers.first { $0.name == name }
-        let scenePresent = sceneId.map { id in
-            graph.homes.flatMap(\.scenes).contains { $0.id == id }
-        } ?? true
-        let confirmed = trigger != nil && trigger?.isEnabled == false && scenePresent
+        let home = graph.homes.first { $0.id == homeID }
+        let trigger = home?.triggers.first { row in createdId.map { row.id == $0 } ?? (row.name == name) }
+        let scenePresent = trigger?.linkedSceneIds == (sceneId.map { [$0] } ?? [])
+        let confirmed = trigger?.name == name && trigger?.isEnabled == false && scenePresent
+            && home.flatMap { row in trigger.map { matches(row, $0) } } == true
         var observed: String
         if let trigger {
             observed = trigger.isEnabled
@@ -558,8 +558,8 @@ public enum ProposalEvidenceCollector {
         } else {
             observed = "Trigger “\(name)” not found after execution"
         }
-        if trigger != nil, let sceneId, !scenePresent {
-            observed += "; scene \(sceneId) not found"
+        if trigger != nil && !confirmed {
+            observed += scenePresent ? ". Check the saved schedule and settings." : ". Scene links differ from the request."
         }
         return ProposalEvidence(claim: claim, observed: observed, confirmed: confirmed)
     }

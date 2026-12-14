@@ -7,17 +7,13 @@ extension ProposalPlanner {
         let trimmed = try requiredHomeKitName(name, kind: "scene")
         let home = try self.home(id: homeId, in: graph)
         try rejectDuplicate(kind: "scene", name: trimmed, in: home.scenes.map(\.name), homeName: home.name)
-        let capabilityNotes = try validate(accessories: actions, home: home)
+        let actions = try validatedActions(actions, home: home)
 
         let actionNoun = actions.count == 1 ? "action" : "actions"
         var card: [ProposalCardLine] = [
             ProposalCardLine(.add, "Scene “\(trimmed)” · created with \(actions.count) \(actionNoun)")
         ]
         card += actions.map { ProposalCardLine(.add, describe(spec: $0, home: home)) }
-        card += capabilityNotes
-        // Scope note: the card preempts the "did it run?" question —
-        // running the scene is a separate approval (execute_scene).
-        card.append(ProposalCardLine(.note, "⚠ To run this scene later, use execute_scene after approval."))
 
         return Plan(
             tool: "create_scene",
@@ -37,7 +33,7 @@ extension ProposalPlanner {
 
     static func setSceneActions(sceneId: String, actions: [SceneActionSpec], graph: HomeGraph) throws -> Plan {
         let (home, scene) = try self.scene(id: sceneId, in: graph)
-        let capabilityNotes = try validate(accessories: actions, home: home)
+        let actions = try validatedActions(actions, home: home)
 
         // Both sides key through ONE canonical identity: the accessory by id
         // or unique name, the service gang by its resolved id, the
@@ -112,7 +108,6 @@ extension ProposalPlanner {
                 .plain, ProposalNetSummary.unchangedLine(unchanged, singular: "action", plural: "actions")
             ))
         }
-        card += capabilityNotes
 
         let summaryParts = ProposalNetSummary.parts(
             changed: net.changed.count, added: net.added.count, removed: net.removed.count,

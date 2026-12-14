@@ -420,7 +420,7 @@ import Testing
         #expect(detail.events.first?.accessoryId == "acc-old")
     }
 
-    /// No references: the apply refuses with the constraint named, and an
+    /// No references: the apply refuses with a clear explanation, and an
     /// unknown accessory id refuses — never an empty-but-successful plan.
     @Test func emptyPlanAndUnknownAccessoryRefuse() async throws {
         let (_, _, crud) = Self.makeFixture()
@@ -435,7 +435,7 @@ import Testing
                 Issue.record("expected noChange, got \(error)")
                 return
             }
-            #expect(message.contains("Apple-private"))
+            #expect(message.contains("no exposed scene action or trigger event"))
         }
 
         await #expect(throws: ProposalPlanner.PlannerError.self) {

@@ -21,6 +21,8 @@ public protocol DashboardViewModel: Observable {
 
 @MainActor
 public protocol QueueViewModel: Observable {
+    var webhookBreakerReason: String? { get }
+    func resetWebhookBreaker()
     var proposals: [NilesProposal] { get }
     /// Proposal id -> decision in flight; present from the tap until the
     /// pipeline settles (or the decision fails and the card reverts).
@@ -146,6 +148,8 @@ public protocol PairingViewModel: Observable {
 @MainActor
 @Observable
 public final class InMemoryNilesStore: DashboardViewModel, QueueViewModel, HomeGraphViewModel, PairingViewModel {
+    public var webhookBreakerReason: String?
+    public func resetWebhookBreaker() { webhookBreakerReason = nil }
     public private(set) var serverIsRunning = true
     public let homeName = "Gerstman Home"
     public let endpoint = "http://192.168.1.24:8901/mcp"

@@ -22,9 +22,7 @@ public enum ResourceKind: String, Codable, CaseIterable, Sendable {
     case accessory
     /// Webhook configuration (staged write). Pipeline lands with W4.
     case webhook
-    /// User-defined device-map aliases (staged write). Pipeline lands with W5.
-    case alias
-    /// The LLM-shaped device map (read-only). Lands with W5.
+    /// The device map (read-only).
     case deviceMap = "device-map"
     /// The home event log (read-only). Lands with W4.
     case eventQuery = "event-query"
@@ -35,7 +33,7 @@ public enum ResourceKind: String, Codable, CaseIterable, Sendable {
     /// Undoing an executed proposal — itself staged and approved like any
     /// write: `create(.undo, proposalId)` stages the paired revert.
     case undo
-    /// Wrapping 1–20 operations into one proposal (`stage_batch` wraps it).
+    /// Wrapping 1–100 operations into one proposal (`stage_batch` wraps it).
     case batch
     /// Migrating one accessory's references to another (`migrate_actions`
     /// with apply: true wraps it) — an action resource like scene-execution:
@@ -88,13 +86,13 @@ public extension ResourceKind {
             .init(list: true, get: true, create: true, update: true, delete: true)
         case .trigger:
             // update covers event replacement, schedule moves, and arming —
-            // the last always its own proposal. Triggers cannot be renamed.
+            // the last always its own proposal. Rename preserves the trigger ID.
             .init(list: true, get: true, create: true, update: true, delete: true)
         case .accessory:
             // HomeKit creates no accessories; update covers rename and room
             // assignment.
             .init(list: true, get: true, update: true, delete: true)
-        case .webhook, .alias:
+        case .webhook:
             .init(create: true, update: true, delete: true)
         case .deviceMap, .eventQuery:
             .init(list: true, get: true)
@@ -103,14 +101,12 @@ public extension ResourceKind {
         }
     }
 
-    /// Whether the core implements the kind today. `webhook` and
-    /// `event-query` landed with W4; `alias` and `device-map` landed with
-    /// W5. Every parity kind is now implemented.
+    /// Whether the core implements the resource kind.
     var isImplemented: Bool {
         switch self {
         case .scene, .room, .zone, .serviceGroup, .trigger, .accessory,
             .sceneExecution, .undo, .batch, .webhook, .eventQuery,
-            .alias, .deviceMap, .accessoryMigration:
+            .deviceMap, .accessoryMigration:
             true
         }
     }
@@ -148,7 +144,6 @@ public enum ResourceRegistry {
         CreateKind(accept: "group", resource: .serviceGroup, tool: "create_service_group"),
         CreateKind(accept: "timer", resource: .trigger, tool: "create_timer_trigger"),
         CreateKind(accept: "event", resource: .trigger, tool: "create_event_trigger"),
-        CreateKind(accept: "alias", resource: .alias, tool: "set_alias"),
         CreateKind(accept: "scene-execution", resource: .sceneExecution, tool: "execute_scene"),
         CreateKind(accept: "undo", resource: .undo, tool: "undo_proposal"),
         CreateKind(accept: "batch", resource: .batch, tool: "stage_batch"),
@@ -211,9 +206,6 @@ public enum ResourceRegistry {
     /// listed per kind they serve, per-type (deprecated) tools attached to
     /// their kind. The consistency test asserts every registered write tool
     /// is claimed here and every claim is a registered tool.
-    ///
-    /// `.webhook`, `.alias`, `.deviceMap`, and `.eventQuery` land their
-    /// wrappers in the same PRs as their pipelines (W4/W5).
     public static let wrapperTools: [ResourceKind: Set<String>] = [
         .room: ["create", "rename", "delete", "create_room", "rename_room", "delete_room"],
         .zone: [
@@ -230,14 +222,14 @@ public enum ResourceRegistry {
             "delete_service_group", "set_service_group_members",
         ],
         .trigger: [
-            "create", "update", "delete",
+            "rename", "create", "update", "delete",
             "create_timer_trigger", "create_event_trigger",
             "update_event_trigger", "set_trigger_state", "delete_trigger",
         ],
         .accessory: [
             "rename", "delete", "rename_accessory", "remove_accessory",
             "identify_accessory", "assign_accessory_to_room",
-            "unblock_accessory", "write_characteristic", "rename_service",
+            "unblock_accessory", "write_characteristic", "rename_service", "set_display_as",
             // W3: the staged apply of migrate_actions rewrites scene
             // actions and trigger events — an accessory-scoped mutation.
             // The apply: false planning step is a read and stays out of
@@ -256,7 +248,5 @@ public enum ResourceRegistry {
         // tool over `event-query` — read tools bypass the pipeline and stay
         // out of this registry (see ResourceRegistryConsistencyTests).
         .webhook: ["create_webhook", "update_webhook", "delete_webhook"],
-        // W5: aliases are Niles-local graph metadata staged like any write.
-        .alias: ["set_alias", "update_alias", "remove_alias"],
     ]
 }

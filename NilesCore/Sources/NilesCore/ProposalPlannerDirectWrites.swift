@@ -10,61 +10,30 @@ extension ProposalPlanner {
     /// characteristic, its current reading, and why the target can never
     /// fit, and a proposal that stages always executes.
     ///
-    /// The W2 selector rule applies: `serviceIndex` resolves to exactly one
-    /// index-addressable service or staging refuses with the candidates;
-    /// with no selector on an ambiguous accessory, the first carrier is
-    /// targeted and the card warns naming every candidate.
     static func writeCharacteristic(
         accessoryId: String, service: String?, serviceIndex: Int?, characteristic: String,
         value: HomeKitValue, graph: HomeGraph
     ) throws -> Plan {
         let (home, accessory) = try self.accessory(id: accessoryId, in: graph)
         var card: [ProposalCardLine] = []
-        // Selector enforcement runs before the capability check so a wrong
-        // gang is a refusal, never a write that lands on whichever service
-        // matched first.
+        // Freeze a selected channel by ID for validation, execution, undo and read-back.
         let candidates = ServiceSelectorRule.candidates(from: accessory)
-        if let wanted = serviceIndex {
-            let matches = candidates.filter { $0.serviceIndex == wanted }
-            switch matches.count {
-            case 1:
-                guard matches[0].carries(characteristic) else {
-                    throw PlannerError.unsupportedCharacteristic(
-                        accessory: accessory.name, characteristic: characteristic
-                    )
-                }
-            case 0:
-                throw PlannerError.unknownServiceOnAccessory(
-                    accessory: accessory.name, service: "service_index \(wanted)"
-                )
-            default:
-                throw PlannerError.invalidInput(
-                    "service_index \(wanted) matches \(matches.count) services on “\(accessory.name)” — "
-                        + "the accessory's own labeling is ambiguous. Candidates: "
-                        + matches.map(\.label).joined(separator: ", ") + "."
-                )
-            }
-        } else if let wanted = service {
-            let matching = candidates.filter { $0.matches(wanted) }
-            let carrying = matching.filter { $0.carries(characteristic) }
-            if carrying.count > 1 {
-                throw PlannerError.invalidInput(
-                    "Service “\(wanted)” matches \(carrying.count) services on “\(accessory.name)” "
-                        + "carrying \(characteristic) — pass serviceIndex instead. Candidates: "
-                        + carrying.map(\.label).joined(separator: ", ") + "."
-                )
-            }
-        } else {
-            let carrying = candidates.filter { $0.carries(characteristic) }
-            if carrying.count > 1 {
-                card.append(ProposalCardLine(
-                    .note,
-                    "⚠ \(characteristic) on “\(accessory.name)” matches \(carrying.count) services — the first is targeted. "
-                        + "Pass serviceIndex to pick a gang. Candidates: "
-                        + carrying.map(\.label).joined(separator: ", ") + "."
-                ))
+        var channel: ServiceCandidate?
+        if candidates.contains(where: { !$0.characteristics.isEmpty }) || service != nil || serviceIndex != nil {
+            switch ServiceSelectorRule.select(
+                service: service, serviceIndex: serviceIndex, characteristic: characteristic, in: candidates
+            ) {
+            case .resolved(let match, nil):
+                channel = match
+            case .resolved(_, .some(let matches)), .ambiguous(let matches):
+                let labels = matches.map { "\($0.label) [\($0.id)]" }.joined(separator: ", ")
+                throw PlannerError.invalidInput("Choose a service for \(accessory.name): \(labels).")
+            case .missing(let message), .unsupported(let message):
+                throw PlannerError.invalidInput(message)
             }
         }
+        let service = channel?.id
+        let target = accessory.reviewTarget(characteristic, service: service, index: nil)
         switch capability(characteristic: characteristic, service: service, in: accessory) {
         case .supported:
             break
@@ -78,6 +47,9 @@ extension ProposalPlanner {
             throw error
         }
         let ref = accessory.characteristic(characteristic, service: service)
+        guard ref?.writable != false else {
+            throw PlannerError.invalidInput("This characteristic is read-only. Choose a writable channel from get_device_map.")
+        }
         let kind = DeviceHomeView.ValueKind(format: ref?.metadata?.format)
         if let why = DeviceWriteResolver.valueViolation(value, kind: kind, metadata: ref?.metadata) {
             let current = ref?.valueDescription.map { "currently reads \($0)" } ?? "has no current reading"
@@ -95,20 +67,20 @@ extension ProposalPlanner {
         let current = ref?.valueDescription ?? "unknown"
         card.insert(ProposalCardLine(
             .plain,
-            "\(accessory.name): \(label) \(current) → \(value.rendered)"
+            "\(target): \(label) \(current) → \(value.rendered)"
         ), at: 0)
         card.append(ProposalCardLine(
             .note,
-            "⚠ Device-immediate — the value applies to the device the moment this is approved."
+            "This changes the device immediately."
         ))
         let spec = SceneActionSpec(
-            accessoryId: accessory.id, service: service, serviceIndex: serviceIndex,
+            accessoryId: accessory.id, service: service, serviceIndex: nil,
             characteristic: characteristic, value: value
         )
         return Plan(
             tool: "write_characteristic",
-            title: "Set “\(accessory.name)” \(label) to \(value.rendered)",
-            summary: "Set “\(accessory.name)” \(label) to \(value.rendered) now",
+            title: "Set “\(target)” \(label) to \(value.rendered)",
+            summary: "Set “\(target)” \(label) to \(value.rendered) now",
             isDestructive: false,
             operations: [.writeCharacteristic(homeId: home.id, action: spec)],
             entries: [ProposalDiffEntry(

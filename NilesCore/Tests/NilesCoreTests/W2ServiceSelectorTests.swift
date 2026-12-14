@@ -71,6 +71,59 @@ import Testing
         return try await store.stage(tool: tool, arguments: arguments)
     }
 
+    @Test func identicalUnindexedChannelsStayDistinctAcrossReview() throws {
+        var graph = Self.graph
+        var device = Self.gangSwitch()
+        for index in device.services.indices {
+            device.services[index].serviceIndex = nil
+            device.services[index].characteristics[0].type = "00000025-0000-1000-8000-0026BB765291"
+            device.services[index].characteristics[0].name = "Power State"
+        }
+        graph.homes[0].rooms[0].accessories = [device]
+        let home = graph.homes[0]
+        var labels = Set<String>()
+        for service in device.services {
+            let label = device.reviewLabel(serviceID: service.id)
+            labels.insert(label)
+            let direct = try ProposalPlanner.writeCharacteristic(
+                accessoryId: device.id, service: service.id, serviceIndex: nil,
+                characteristic: "On", value: .bool(true), graph: graph)
+            let scene = try ProposalPlanner.createScene(
+                homeId: home.id, name: "Reading", actions: [
+                    .init(accessoryId: device.id, service: service.id, characteristic: "On", value: .bool(true))
+                ], graph: graph)
+            let trigger = try ProposalPlanner.createEventTrigger(
+                homeId: home.id, name: "Arrive", events: [
+                    .characteristic(accessoryId: device.id, characteristic: "On",
+                                    value: .bool(true), op: nil, service: service.id)
+                ], endEvents: [], executeOnce: false, sceneId: nil, graph: graph)
+            for plan in [direct, scene, trigger] {
+                #expect(plan.card.contains { $0.text.contains(label) })
+            }
+        }
+        #expect(labels.count == 3)
+        #expect(throws: ProposalPlanner.PlannerError.self) {
+            try ProposalPlanner.validatedEvents([
+                .characteristic(accessoryId: "acc-gang", characteristic: "On", value: nil, op: nil)
+            ], home: home)
+        }
+    }
+
+    @Test func indexBindsToServiceIDAndReadOnlySourcesRemainObservable() throws {
+        var home = Self.graph.homes[0]
+        home.rooms[0].accessories[0].services[1].characteristics[0].writable = false
+        let events = try ProposalPlanner.validatedEvents([
+            .characteristic(accessoryId: "acc-gang", characteristic: "On", value: nil, op: nil, serviceIndex: 2)
+        ], home: home)
+        #expect(events == [.characteristic(accessoryId: "acc-gang", characteristic: "On",
+                                           value: nil, op: nil, service: "svc-gang-2")])
+        let action = SceneActionSpec(accessoryId: "acc-gang", service: nil, serviceIndex: 2,
+                                     characteristic: "On", value: .bool(true))
+        #expect(throws: ProposalPlanner.PlannerError.self) {
+            try ProposalPlanner.validatedActions([action], home: home)
+        }
+    }
+
     // MARK: - Selector resolution (the pure rule)
 
     @Test func selectorResolvesExactGangByIndex() {
@@ -101,17 +154,16 @@ import Testing
         #expect(listed.map(\.id) == ["svc-gang-1", "svc-gang-2", "svc-gang-3"])
     }
 
-    @Test func selectorlessAmbiguityKeepsFirstMatchButNamesEveryCandidate() {
+    @Test func selectorlessAmbiguityRejectsAndNamesEveryCandidate() {
         let candidates = ServiceSelectorRule.candidates(from: Self.gangSwitch())
         let selection = ServiceSelectorRule.select(
             service: nil, serviceIndex: nil, characteristic: "On", in: candidates
         )
-        guard case .resolved(let first, let ambiguityCandidates) = selection else {
-            Issue.record("expected a first-match resolution, got \(selection)")
+        guard case .ambiguous(let choices) = selection else {
+            Issue.record("expected an ambiguity refusal, got \(selection)")
             return
         }
-        #expect(first.id == "svc-gang-1")  // current behavior kept
-        #expect(ambiguityCandidates?.count == 3)  // every candidate named
+        #expect(choices.count == 3)
     }
 
     @Test func unknownIndexRefusesNamingAvailableIndices() {
@@ -344,31 +396,19 @@ import Testing
         }
     }
 
-    @Test func selectorlessAmbiguousSceneActionWarnsNamingCandidates() async throws {
+    @Test func selectorlessAmbiguousSceneActionIsNotStaged() async throws {
         let fake = FakeHomeKitService(graph: Self.graph)
         let store = ProposalStore(homeKit: fake)
         let core = CRUDCore(store: store)
-        // No selector: first match kept (current behavior), card warns
-        // naming every candidate.
-        let created = try await core.create(
-            .scene,
-            .newScene(
-                homeId: "home-1", name: "Warned",
-                actions: [
-                    SceneActionSpec(
-                        accessoryId: "acc-gang", service: nil, serviceIndex: nil,
-                        characteristic: "On", value: .bool(true)
-                    )
-                ]
-            )
-        )
-        #expect(created.card.contains { $0.kind == .note && $0.text.contains("matches 3 services") })
-        #expect(try await store.approve(id: created.id).state == .executed)
-
-        // The write landed on gang 1 — the first carrier, unchanged behavior.
-        let scene = try await sceneNamed(core, "Warned")
-        #expect(scene.actions.first?.serviceId == "svc-gang-1")
-        #expect(scene.actions.first?.serviceIndex == 1)
+        do {
+            _ = try await core.create(.scene, .newScene(homeId: "home-1", name: "Ambiguous", actions: [
+                SceneActionSpec(accessoryId: "acc-gang", service: nil, characteristic: "On", value: .bool(true))
+            ]))
+            Issue.record("An ambiguous scene must not stage")
+        } catch ProposalPlanner.PlannerError.validationFailed(let messages) {
+            #expect(messages.contains { $0.contains("matches 3 services") })
+        }
+        #expect(await store.allProposals().isEmpty)
     }
 
     @Test func ambiguousIndexOnSceneActionRefusesListingCandidates() async throws {

@@ -3,7 +3,7 @@ import Foundation
 /// One member of a `stage_batch` call (Blueprint art_iN2CYQKa): a staged
 /// write tool's name and its normal arguments, exactly as the individual
 /// tool would have taken them.
-public struct BatchOperation: Sendable, Equatable {
+public struct BatchOperation: Codable, Sendable, Equatable {
     public let tool: String
     public let arguments: [String: ToolArgument]?
 

@@ -15,6 +15,13 @@ public protocol HomeKitService: Sendable {
     /// load timed out). Callers surface the error to the agent rather than
     /// reporting an empty home, which an agent could act on as truth.
     func snapshot() async throws -> HomeGraph
+    func configuration() async throws -> HomeGraph
+    func snapshot(accessoryIDs: Set<String>) async throws -> HomeGraph
+}
+
+extension HomeKitService {
+    public func snapshot(accessoryIDs: Set<String>) async throws -> HomeGraph { try await snapshot() }
+    public func configuration() async throws -> HomeGraph { try await snapshot() }
 }
 
 /// Errors raised by `HomeKitService` implementations.
@@ -22,4 +29,15 @@ public enum HomeKitServiceError: Error, Equatable, Sendable {
     /// HomeKit had not finished loading its home database within the wait
     /// budget. Retryable.
     case homeLoadTimedOut
+}
+
+extension HomeKitService {
+    /// Configuration reviews never need to poll every sensor in the home.
+    func reviewSnapshot(for operations: [HomeKitOperation]) async throws -> HomeGraph {
+        let ids = Set(operations.compactMap { operation -> String? in
+            guard case .writeCharacteristic(_, let spec) = operation else { return nil }
+            return spec.accessoryId
+        })
+        return try await ids.isEmpty ? configuration() : snapshot(accessoryIDs: ids)
+    }
 }

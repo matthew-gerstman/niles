@@ -15,6 +15,7 @@ extension ProposalPlanner {
         let trimmed = try requiredName(name, kind: "trigger")
         let home = try self.home(id: homeId, in: graph)
         let scene = try sceneReference(sceneId, in: home)
+        _ = try DeviceWriteResolver.timerComponents(fireDate: fireDate, recurrence: recurrence)
 
         var card: [ProposalCardLine] = [
             ProposalCardLine(.add, "Timer trigger “\(trimmed)” · created DISABLED"),
@@ -56,8 +57,8 @@ extension ProposalPlanner {
         let home = try self.home(id: homeId, in: graph)
         let scene = try sceneReference(sceneId, in: home)
         try validateEventRoles(main: events, end: endEvents)
-        let capabilityNotes = try validate(events: events, home: home)
-            + validate(events: endEvents, home: home)
+        let events = try validatedEvents(events, home: home)
+        let endEvents = try validatedEvents(endEvents, home: home)
 
         var card: [ProposalCardLine] = [
             ProposalCardLine(.add, "Event trigger “\(trimmed)” · created DISABLED"),
@@ -66,7 +67,6 @@ extension ProposalPlanner {
         card += endEvents.map {
             ProposalCardLine(.plain, "Ends with \($0.description(in: home)) — HomeKit restores the prior state")
         }
-        card += capabilityNotes
         if executeOnce {
             card.append(ProposalCardLine(.plain, "Runs once — HomeKit disables the trigger after it fires."))
         }
@@ -113,11 +113,23 @@ extension ProposalPlanner {
                 "Trigger “\(trigger.name)” is a timer trigger — set_trigger_state moves its schedule; event triggers have no fire date."
             )
         }
+        guard current.readable, !current.events.isEmpty else {
+            throw PlannerError.invalidInput("Apple Home did not expose all conditions. Editing this automation could discard them.")
+        }
         let currentEvents = current.events
         try validateEventRoles(main: events, end: endEvents ?? [])
-        let capabilityNotes = try validate(events: events, home: home)
-            + validate(events: endEvents ?? [], home: home)
+        let events = try validatedEvents(events, home: home)
+        let endEvents = try endEvents.map { try validatedEvents($0, home: home) }
         try validateEventTriggerRecurrences(recurrences)
+        // HomeKit replaces every existing link when changing the target.
+        // Omit an unchanged link, and never silently displace a private action set.
+        let sceneId = sceneId == trigger.linkedSceneIds.first && trigger.linkedSceneIds.count == 1 ? nil : sceneId
+        if sceneId != nil {
+            guard trigger.linkedSceneIds.count <= 1 else {
+                throw PlannerError.invalidInput("This automation runs multiple scenes. Changing its target would remove existing links.")
+            }
+            _ = try sceneReference(trigger.linkedSceneIds.first, in: home)
+        }
         let newScene = try sceneReference(sceneId, in: home)
 
         // Diff the declarative list against the current events, matched by
@@ -174,14 +186,16 @@ extension ProposalPlanner {
             additionIdentity: { $0.slot }
         )
         let eventsChanged = !net.changed.isEmpty || !net.added.isEmpty || !net.removed.isEmpty
-        let sceneChanged = sceneId.map { id in !trigger.linkedSceneIds.contains(id) } ?? false
+        let sceneChanged = sceneId != nil
         if !eventsChanged, !sceneChanged, endEvents == nil, recurrences == nil, executeOnce == nil {
             throw PlannerError.noChange("event trigger “\(trigger.name)” already watches exactly these events.")
         }
 
         let unchanged = currentRows.count - net.removed.count - net.changed.count
         let accessoryName = { (ref: HomeGraph.EventRef) -> String in
-            ref.accessoryId.flatMap { accessory(id: $0, in: home)?.name } ?? ref.accessoryId ?? "an accessory"
+            home.accessory(spelled: ref.accessoryId)?.reviewTarget(
+                ref.characteristicType ?? "", service: ref.serviceId, index: ref.serviceId == nil ? ref.serviceIndex : nil
+            ) ?? ref.accessoryId ?? "an accessory"
         }
         var card: [ProposalCardLine] =
             net.changed.map { change in
@@ -286,72 +300,54 @@ extension ProposalPlanner {
         graph: HomeGraph
     ) throws -> Plan {
         let (home, trigger) = try self.trigger(id: triggerId, in: graph)
-        if trigger.isEnabled == enabled {
-            throw PlannerError.noChange("trigger “\(trigger.name)” is already \(enabled ? "enabled" : "disabled").")
+        let toggle = trigger.isEnabled != enabled
+        let from = trigger.isEnabled ? "On" : "Off"
+        let to = enabled ? "On" : "Off"
+        var operations: [HomeKitOperation] = []
+        var card: [ProposalCardLine] = []
+        if fireDate != nil || recurrence != nil {
+            guard case .timer(let currentDate, let currentRepeat) = trigger.detail else {
+                throw PlannerError.invalidInput("Only timer automations have a fire date and recurrence.")
+            }
+            let nextDate = fireDate ?? currentDate
+            let nextRepeat = recurrence ?? currentRepeat
+            _ = try DeviceWriteResolver.timerComponents(fireDate: nextDate, recurrence: nextRepeat)
+            if currentDate != nextDate || currentRepeat != nextRepeat {
+                operations.append(.updateTimerTrigger(homeId: home.id, triggerId: trigger.id,
+                                                      fireDate: nextDate, recurrence: nextRepeat))
+                card.append(.init(.remove, timerLine(fireDate: currentDate, recurrence: currentRepeat)))
+                card.append(.init(.add, timerLine(fireDate: nextDate, recurrence: nextRepeat)))
+            }
         }
-        // HomeKit law: a trigger with no registered action sets has nothing
-        // to run and cannot be enabled — the approval would always fail with
-        // "No registered action sets for trigger". Say so at staging, where
-        // the agent can act on it, instead of after a doomed approval.
-        if enabled, trigger.linkedSceneIds.isEmpty {
-            throw PlannerError.invalidInput(
-                "Trigger “\(trigger.name)” runs no scene — HomeKit cannot enable an automation with no action sets. Delete it and recreate it with a scene (sceneId), then arm it."
-            )
+        if toggle {
+            if enabled, case .event(let detail) = trigger.detail, !detail.readable {
+                throw PlannerError.invalidInput("Apple Home did not expose all conditions. Review this automation in Apple Home before enabling it.")
+            }
+            guard !enabled || !trigger.linkedSceneIds.isEmpty else {
+                throw PlannerError.invalidInput("Automation “\(trigger.name)” runs no scene. Link a scene before enabling it.")
+            }
+            let change = HomeKitOperation.setTriggerEnabled(homeId: home.id, triggerId: trigger.id, enabled: enabled)
+            // Disable before editing. Enable only after the new schedule succeeds.
+            if enabled { operations.append(change) } else { operations.insert(change, at: 0) }
+            card.append(.init(.plain, "“\(trigger.name)” · \(from) → \(to)"))
+            if enabled { card.append(.init(.note, "Arming this automation lets Apple Home run it even when Niles is closed.")) }
         }
-        // Schedule updates ride the timer trigger only; an event trigger has
-        // no fire date to update.
-        if fireDate != nil || recurrence != nil, case .event = trigger.detail {
-            throw PlannerError.invalidInput(
-                "Trigger “\(trigger.name)” is an event trigger; fireDate and recurrence apply to timer triggers."
-            )
+        guard !operations.isEmpty else {
+            throw PlannerError.noChange("The automation already has these settings.")
         }
-
-        let from = trigger.isEnabled ? "enabled" : "disabled"
-        let to = enabled ? "enabled" : "disabled"
-        var card: [ProposalCardLine] = [
-            ProposalCardLine(enabled ? .add : .remove, "Trigger “\(trigger.name)” · \(from) → \(to)")
-        ]
-        if let fireDate, case .timer = trigger.detail {
-            card.append(ProposalCardLine(.plain, timerLine(fireDate: fireDate, recurrence: recurrence ?? [:])))
-            // Timer triggers are edited by delete-and-recreate (fireDate is
-            // readonly) — the new trigger keeps the name, scene links, and
-            // armed state, but its identity is new.
-            card.append(ProposalCardLine(
-                .note, "⚠ Schedule edits re-create the trigger — Siri references to it re-form."
-            ))
-        }
-        if enabled {
-            // The locked rule the card must make visible: this is the arm
-            // step, always its own approval after the one that created it.
-            card.append(ProposalCardLine(
-                .note, "⚠ Arming an automation — it will run on its own once approved."
-            ))
-        }
-
-        // Arming (or disarming) is always its own operation, and a timer
-        // whose fire date moves rides the same proposal as a second op.
-        var operations: [HomeKitOperation] = [
-            .setTriggerEnabled(homeId: home.id, triggerId: trigger.id, enabled: enabled)
-        ]
-        if case .timer = trigger.detail, fireDate != nil || recurrence != nil {
-            operations.append(.updateTimerTrigger(
-                homeId: home.id, triggerId: trigger.id,
-                fireDate: fireDate ?? timerFireDate(of: trigger),
-                recurrence: recurrence ?? timerRecurrence(of: trigger)
-            ))
-        }
-
+        let title = toggle ? "\(enabled ? "Enable" : "Disable") automation “\(trigger.name)”"
+                           : "Change schedule for “\(trigger.name)”"
         return Plan(
             tool: "set_trigger_state",
-            title: "\(enabled ? "Enable" : "Disable") trigger “\(trigger.name)”",
-            summary: "\(enabled ? "Enable" : "Disable") trigger “\(trigger.name)”",
+            title: title,
+            summary: title,
             isDestructive: false,
             operations: operations,
             entries: [ProposalDiffEntry(
                 object: ProposalObjectRef(kind: .trigger, id: trigger.id, name: trigger.name),
                 op: .update,
-                before: from,
-                after: to
+                before: toggle ? from : card.first?.text,
+                after: toggle ? to : card.last?.text
             )],
             card: card
         )
@@ -379,5 +375,34 @@ extension ProposalPlanner {
                 ProposalCardLine(.plain, "The automation stops firing immediately — visible to the Home app and Siri."),
             ]
         )
+    }
+}
+
+extension ProposalPlanner {
+    /// Derive a complete plan from one named edit. Replanning before approval
+    /// checks the event ID again and catches drift anywhere in the list.
+    static func editEvents(_ args: [String: ToolArgument], graph: HomeGraph) throws -> Plan {
+        let allowed: Set<String> = ["entityId", "events", "appendEvents", "replaceEventId"]
+        guard Set(args.keys).isSubset(of: allowed), let id = args["entityId"]?.stringValue else {
+            throw PlannerError.invalidInput("Edit events separately from other settings.")
+        }
+        let (_, trigger) = try trigger(id: id, in: graph)
+        guard case .event(let current) = trigger.detail, current.readable, !current.events.isEmpty,
+              var events = RevertPlanBuilder.eventSpecs(from: current.events) else {
+            throw PlannerError.invalidInput("This automation can't be fully read. Edit its events in Apple Home.")
+        }
+        guard case .updateEventTrigger(_, let input, _, _, _, _) = try WriteRequest.parse(
+            tool: "update_event_trigger", arguments: ["triggerId": .string(id), "events": args["events"] ?? .null]
+        ) else { throw PlannerError.invalidInput("Provide the new event.") }
+        if args["appendEvents"] == .bool(true), args["replaceEventId"] == nil {
+            events += input
+        } else if args["appendEvents"] == nil, let eventID = args["replaceEventId"]?.stringValue,
+                  input.count == 1, let index = current.events.firstIndex(where: { $0.eventId == eventID }) {
+            events[index] = input[0]
+        } else {
+            throw PlannerError.invalidInput("Choose appendEvents=true or a current replaceEventId with exactly one event.")
+        }
+        return try updateEventTrigger(triggerId: id, events: events, endEvents: nil, recurrences: nil,
+                                      executeOnce: nil, sceneId: nil, graph: graph)
     }
 }

@@ -23,8 +23,6 @@ public enum ProposalPlanner {
         case validationFailed([String])
         /// The unified verbs' resolution failure.
         case unknownEntity(String)
-        /// No alias with this id in the graph's Niles-local alias layer.
-        case unknownAlias(String)
 
         /// Agent-readable text; the tool layer surfaces it in-band.
         public var message: String {
@@ -61,8 +59,6 @@ public enum ProposalPlanner {
             case .unknownEntity(let id):
                 "No room, zone, scene, service group, trigger, or accessory with id “\(id)”. "
                     + "Resolve ids with search or get_details first."
-            case .unknownAlias(let id):
-                "No alias with id \(id). Aliases are listed per accessory in get_device_map."
             }
         }
     }
@@ -123,6 +119,20 @@ public enum ProposalPlanner {
                 triggerId: triggerId, enabled: enabled, fireDate: fireDate,
                 recurrence: recurrence, graph: graph
             )
+        case .renameTrigger(let triggerId, let name):
+            let (home, trigger) = try trigger(id: triggerId, in: graph)
+            let target = try requiredHomeKitName(name, kind: "automation", subject: trigger.name)
+            guard target != trigger.name else { throw PlannerError.noChange("The automation name is unchanged.") }
+            guard !home.triggers.contains(where: { $0.id != triggerId && $0.name.caseInsensitiveCompare(target) == .orderedSame }) else {
+                throw PlannerError.duplicateName(kind: "automation", name: target, home: home.name)
+            }
+            let title = "Rename automation “\(trigger.name)”"
+            let summary = "\(trigger.name) → \(target)"
+            return Plan(tool: "rename_trigger", title: title, summary: summary, isDestructive: false,
+                        operations: [.renameTrigger(homeId: home.id, triggerId: triggerId, to: target)],
+                        entries: [.init(object: .init(kind: .trigger, id: triggerId, name: trigger.name),
+                                        op: .rename, before: trigger.name, after: target)],
+                        card: [.init(.plain, summary)])
         case .deleteTrigger(let triggerId):
             return try deleteTrigger(triggerId: triggerId, graph: graph)
         case .renameAccessory(let accessoryId, let name):
@@ -135,6 +145,8 @@ public enum ProposalPlanner {
             return try unblockAccessory(accessoryId: accessoryId, graph: graph)
         case .removeAccessory(let accessoryId):
             return try removeAccessory(accessoryId: accessoryId, graph: graph)
+        case .setDisplayType(let accessoryId, let serviceId, let displayAs):
+            return try setDisplayType(accessoryId: accessoryId, serviceId: serviceId, displayAs: displayAs, graph: graph)
         case .renameService(let accessoryId, let service, let serviceIndex, let name):
             return try renameService(
                 accessoryId: accessoryId, service: service, serviceIndex: serviceIndex,
@@ -146,12 +158,6 @@ public enum ProposalPlanner {
                 characteristic: characteristic,
                 value: value, graph: graph
             )
-        case .setAlias(let accessoryId, let serviceId, let alias):
-            return try setAlias(accessoryId: accessoryId, serviceId: serviceId, alias: alias, graph: graph)
-        case .updateAlias(let aliasId, let alias):
-            return try updateAlias(aliasId: aliasId, alias: alias, graph: graph)
-        case .removeAlias(let aliasId):
-            return try removeAlias(aliasId: aliasId, graph: graph)
         case .undoProposal(let proposalId):
             // Unreachable through `ProposalStore.stage` — kind-undo calls
             // intercept there, before planning. Reached only as a batch
@@ -186,6 +192,9 @@ public enum ProposalPlanner {
     /// cannot grow a dispatch of its own.
     public static var planFunction: ProposalStore.PlanFunction {
         { tool, arguments, graph in
+            if tool == "update", let args = arguments, args["appendEvents"] != nil || args["replaceEventId"] != nil {
+                return try editEvents(args, graph: graph)
+            }
             if let unified = try resolveUnified(tool: tool, arguments: arguments, graph: graph) {
                 return try plan(
                     WriteRequest.parse(tool: unified.tool, arguments: unified.arguments),
@@ -204,14 +213,17 @@ extension TriggerEventSpec {
     /// "30 minutes after sunset", "runs 300s after the trigger".
     func description(in home: HomeGraph.Home) -> String {
         switch self {
-        case .characteristic(let accessoryId, let characteristic, let value, let op):
-            let accessory = home.rooms.flatMap { $0.accessories }
-                .first { $0.id == accessoryId }?.name ?? accessoryId
+        case .characteristic(let accessoryId, let characteristic, let value, let op, let service, let index):
+            let device = home.accessory(spelled: accessoryId)
+            let accessory = device?.reviewTarget(characteristic, service: service, index: index) ?? accessoryId
+            let characteristic = device?.selectedService(characteristic, service: service, index: index)
+                .flatMap { device?.characteristic(characteristic, service: $0.id)?.name } ?? characteristic
             guard let value else { return "\(accessory) \(characteristic) changes" }
             guard let op, op != .equal else {
                 return "\(accessory) \(characteristic) reaches \(value.rendered)"
             }
             return "\(accessory) \(characteristic) \(op.words) \(value.rendered)"
+        case .transition(let change): return change.description
         case .presence(let atHome):
             return atHome ? "someone arrives home" : "everyone is away"
         case .significantTime(let significantEvent, let offsetMinutes):
@@ -228,17 +240,9 @@ extension TriggerEventSpec {
         case .programmableSwitch(let accessoryId, let service, let serviceIndex, let press):
             let accessory = home.rooms.flatMap { $0.accessories }
                 .first { $0.id == accessoryId }?.name ?? accessoryId
-            // The card names the gang, never collapses it — the W2
-            // read-back rule on the write side's card.
-            let gang: String
-            if let serviceIndex {
-                gang = " (button \(serviceIndex))"
-            } else if let service {
-                gang = " (button “\(service)”)"
-            } else {
-                gang = ""
-            }
-            return "\(accessory)\(gang) \(press.words)"
+            let label = home.accessory(spelled: accessoryId)?.reviewTarget(
+                Self.programmableSwitchEventType, service: service, index: serviceIndex) ?? accessory
+            return "\(label) \(press.words)"
         }
     }
 }
@@ -253,12 +257,12 @@ extension ProposalStore {
         lifetime: TimeInterval = 24 * 60 * 60,
         persistence: ProposalStoreFile? = nil,
         eventStore: HomeEventStore? = nil,
-        webhookTokens: (any WebhookTokenStoring)? = nil
+        webhookTokens: (any WebhookTokenStoring)? = nil, configurationOnly: Bool = false
     ) {
         self.init(
             homeKit: homeKit, planWith: ProposalPlanner.planFunction,
             now: now, lifetime: lifetime, persistence: persistence,
-            eventStore: eventStore, webhookTokens: webhookTokens
+            eventStore: eventStore, webhookTokens: webhookTokens, configurationOnly: configurationOnly
         )
     }
 }

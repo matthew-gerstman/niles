@@ -176,7 +176,7 @@ public struct Proposal: Identifiable, Codable, Sendable, Equatable {
     public let isDestructive: Bool
     public let entries: [ProposalDiffEntry]
     /// Rendered review-card lines, including blast-radius notes.
-    public let card: [ProposalCardLine]
+    public internal(set) var card: [ProposalCardLine]
     public let validation: ProposalValidation
     public let createdAt: Date
     public let expiresAt: Date
@@ -185,6 +185,8 @@ public struct Proposal: Identifiable, Codable, Sendable, Equatable {
     public internal(set) var error: String?
     /// Set on a revert proposal: the id of the executed proposal this
     /// proposal's operations undo. Nil for every normally staged proposal.
+    public internal(set) var cancellationReason: String? = nil
+    public internal(set) var clientName: String? = nil
     public internal(set) var revertsProposalId: String? = nil
 
     /// True when the proposal executed AND every ran entry's read-back
@@ -193,7 +195,7 @@ public struct Proposal: Identifiable, Codable, Sendable, Equatable {
     /// state alone. (Entries that never ran — an aborted batch's tail —
     /// don't block it; the failure that stopped them has its own badge.)
     public var isCleanlyApplied: Bool {
-        state == .executed && evidence.allSatisfy { $0.notRun || $0.verification == .verified }
+        WriteVerification.of(self) == .verified
     }
 
     public init(

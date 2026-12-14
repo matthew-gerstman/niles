@@ -37,6 +37,7 @@ extension HomeManagerHomeKitService {
                 Trigger.Detail.EventDetail.reading(
                     events: eventRefs,
                     endEvents: endEvents.isEmpty ? nil : endEvents.map(Self.eventRef(from:)),
+                    recurrences: (eventTrigger.recurrences ?? []).map { Self.recurrenceValues(from: $0) },
                     executeOnce: eventTrigger.executeOnce,
                     predicate: description
                 )
@@ -66,6 +67,22 @@ extension HomeManagerHomeKitService {
     }
 
     private static func eventRef(from event: HMEvent) -> EventRef {
+        var ref = eventDetails(from: event)
+        ref.eventId = event.uniqueIdentifier.uuidString
+        if let presence = event as? HMPresenceEvent {
+            ref.presenceUsers = switch presence.presenceUserType {
+            case .currentUser: "currentUser"
+            case .homeUsers: "homeUsers"
+            default: "customUsers"
+            }
+        }
+        if let event = event as? HMCharacteristicEvent<NSNumber> {
+            ref.serviceId = event.characteristic.service?.uniqueIdentifier.uuidString
+        }
+        return ref
+    }
+
+    private static func eventDetails(from event: HMEvent) -> EventRef {
         // Presence events: HomeKit evaluates them itself, so the structured
         // read carries the event type it was created with.
         if let presenceEvent = event as? HMPresenceEvent {
@@ -198,22 +215,14 @@ extension HomeManagerHomeKitService {
         }
     }
 
-    private static func eventRef(
-        characteristic: HMCharacteristic, value: Any?, op: TriggerOperator? = nil
-    ) -> EventRef {
-        EventRef(
-            type: "characteristic",
-            characteristicType: characteristic.characteristicType,
-            valueDescription: value.map(String.init(describing:)),
-            accessoryId: nil,
-            op: op?.rawValue
-        )
-    }
-
     /// `HMPresenceEventType` rendered as its JSON-friendly name. Unknown
     /// future cases render as their debug name rather than a lie.
     static func presenceEventTypeDescription(_ type: HMPresenceEventType) -> String {
         switch type {
+        case .everyEntry: return "everyEntry"
+        case .everyExit: return "everyExit"
+        case .firstEntry: return "firstEntry"
+        case .lastExit: return "lastExit"
         case .atHome: return "atHome"
         case .notAtHome: return "notAtHome"
         @unknown default: return String(describing: type)
@@ -237,7 +246,8 @@ extension HomeManagerHomeKitService {
             valueDescription: value.map(String.init(describing:)),
             accessoryId: characteristic.service?.accessory?.uniqueIdentifier.uuidString,
             // The W2 selector read-back: which gang the event watches.
-            serviceIndex: characteristic.service.map(Self.labelIndex(of:)) ?? nil
+            serviceIndex: characteristic.service.map(Self.labelIndex(of:)) ?? nil,
+            serviceId: characteristic.service?.uniqueIdentifier.uuidString
         )
     }
 }

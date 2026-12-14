@@ -213,15 +213,12 @@ import Testing
         let fake = FakeHomeKitService(graph: Self.seededGraph)
         let store = ProposalStore(homeKit: fake)
 
-        // Stage a rename, then the room vanishes before approval — the home
-        // drifted between staging and execution, and perform throws.
+        // The room vanishes after the preflight check, during perform.
         let staged = try await store.stage(
             tool: "rename_room",
             arguments: ["roomId": .string("room-1"), "name": .string("Study")]
         )
-        var drifted = Self.seededGraph
-        drifted.homes[0].rooms = []
-        await fake.setGraph(drifted)
+        await fake.failNextPerforms(1, with: .objectMissing("Room vanished during the write."))
 
         let failed = try await store.approve(id: staged.id)
         #expect(failed.state == .failed)

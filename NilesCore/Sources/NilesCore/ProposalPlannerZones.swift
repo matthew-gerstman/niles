@@ -76,7 +76,7 @@ extension ProposalPlanner {
 
     static func zoneTitle(zoneName: String, additions: [String], removals: [String], home: HomeGraph.Home) -> String {
         if additions.count == 1, removals.isEmpty {
-            return "Move \(roomName(id: additions[0], home: home)) into \(zoneName)"
+            return "Add \(roomName(id: additions[0], home: home)) to \(zoneName)"
         }
         if removals.count == 1, additions.isEmpty {
             return "Remove \(roomName(id: removals[0], home: home)) from \(zoneName)"

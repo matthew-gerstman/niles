@@ -86,7 +86,7 @@ import Testing
                 Issue.record("expected invalidInput, got \(error)")
                 return
             }
-            #expect(message.contains("room, zone, scene, group, timer, event, alias, scene-execution, undo, batch, webhook, accessory-migration"))
+            #expect(message.contains("room, zone, scene, group, timer, event, scene-execution, undo, batch, webhook, accessory-migration"))
         } catch {
             Issue.record("unexpected error type: \(error)")
         }

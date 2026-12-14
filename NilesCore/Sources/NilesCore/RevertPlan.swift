@@ -143,7 +143,7 @@ enum RevertPlanBuilder {
             if let restore = built.memberRestore {
                 // What the planner emits today re-creates at most one object
                 // per proposal; a second would need positional restores.
-                precondition(memberRestore == nil, "A plan re-created more than one object")
+                guard memberRestore == nil, revertOperations.count == 1 else { return nil }
                 memberRestore = restore
             }
             recreatedNames.append(contentsOf: built.recreatedNames)
@@ -209,6 +209,11 @@ enum RevertPlanBuilder {
         case .renameAccessory(let homeId, let accessoryId, _):
             guard let prior = Self.accessories(in: graph).first(where: { $0.id == accessoryId })?.name else { return nil }
             return BuiltRevert(operations: [.renameAccessory(homeId: homeId, accessoryId: accessoryId, to: prior)], memberRestore: nil, recreatedNames: [])
+        case .setDisplayType(let homeId, let accessoryId, let serviceId, _):
+            guard let service = Self.accessories(in: graph).first(where: { $0.id == accessoryId })?
+                .services.first(where: { $0.id == serviceId }) else { return nil }
+            return BuiltRevert(operations: [.setDisplayType(homeId: homeId, accessoryId: accessoryId,
+                serviceId: serviceId, type: service.associatedServiceType)], memberRestore: nil, recreatedNames: [])
         case .renameService(let homeId, let target, _):
             // Swap-undo: rename the same service back to its prior name.
             // The target already carries the pinned service id, so the
@@ -260,8 +265,16 @@ enum RevertPlanBuilder {
                 memberRestore: .groupServices(homeId: homeId, serviceIds: group.services.map(\.id)),
                 recreatedNames: [RevertPlan.RecreatedName(kind: .serviceGroup, name: group.name)]
             )
+        case .renameTrigger(let homeId, let triggerId, _):
+            guard let old = graph.homes.first(where: { $0.id == homeId })?.triggers.first(where: { $0.id == triggerId }) else { return nil }
+            return BuiltRevert(operations: [.renameTrigger(homeId: homeId, triggerId: triggerId, to: old.name)],
+                               memberRestore: nil, recreatedNames: [])
         case .removeTrigger(let homeId, let triggerId):
             guard let trigger = home?.triggers.first(where: { $0.id == triggerId }) else { return nil }
+            // Creation cannot reconstruct multiple links or an automation-owned action set.
+            guard trigger.linkedSceneIds.count <= 1, trigger.linkedSceneIds.allSatisfy({ id in
+                home?.scenes.first(where: { $0.id == id })?.readOnly == false
+            }) else { return nil }
             switch trigger.detail {
             case .timer(let fireDate, let recurrence):
                 // A re-created trigger is born disabled (the create/arm
@@ -274,11 +287,13 @@ enum RevertPlanBuilder {
                     memberRestore: nil, recreatedNames: []
                 )
             case .event(let current):
-                guard let specs = Self.eventSpecs(from: current.events) else { return nil }
+                guard current.readable, current.recurrences?.isEmpty != false,
+                      let specs = Self.eventSpecs(from: current.events),
+                      let end = Self.eventSpecs(from: current.endEvents ?? []) else { return nil }
                 return BuiltRevert(
                     operations: [.addEventTrigger(
-                        homeId: homeId, name: trigger.name, events: specs, endEvents: [],
-                        executeOnce: false, sceneId: trigger.linkedSceneIds.first
+                        homeId: homeId, name: trigger.name, events: specs, endEvents: end,
+                        executeOnce: current.executeOnce ?? false, sceneId: trigger.linkedSceneIds.first
                     )],
                     memberRestore: nil, recreatedNames: []
                 )
@@ -364,15 +379,18 @@ enum RevertPlanBuilder {
                 )],
                 memberRestore: nil, recreatedNames: []
             )
-        case .updateEventTrigger(let homeId, let triggerId, _, _, _, _, _):
+        case .updateEventTrigger(let homeId, let triggerId, _, let end, let recurrences, let once, let scene):
             guard let trigger = home?.triggers.first(where: { $0.id == triggerId }),
                   case .event(let current) = trigger.detail,
+                  current.readable, recurrences == nil, scene == nil || trigger.linkedSceneIds.count == 1,
+                  let oldEnd = Self.eventSpecs(from: current.endEvents ?? []),
                   let specs = Self.eventSpecs(from: current.events)
             else { return nil }
             return BuiltRevert(
                 operations: [.updateEventTrigger(
-                    homeId: homeId, triggerId: triggerId, events: specs, endEvents: nil,
-                    recurrences: nil, executeOnce: nil, sceneId: trigger.linkedSceneIds.first
+                    homeId: homeId, triggerId: triggerId, events: specs, endEvents: end == nil ? nil : oldEnd,
+                    recurrences: nil, executeOnce: once == nil ? nil : current.executeOnce,
+                    sceneId: scene == nil ? nil : trigger.linkedSceneIds.first
                 )],
                 memberRestore: nil, recreatedNames: []
             )
@@ -396,33 +414,6 @@ enum RevertPlanBuilder {
             guard let priorRoom = postExecutionRoom(of: accessoryId, in: graph) else { return nil }
             return BuiltRevert(
                 operations: [.assignAccessoryToRoom(homeId: homeId, accessoryId: accessoryId, roomId: priorRoom)],
-                memberRestore: nil, recreatedNames: []
-            )
-
-        // Aliases are Niles-local graph metadata; the prior alias layer of
-        // the pre-execution graph is the recorded prior state. A set on a
-        // target with no prior alias reverts to removing the created entry
-        // (by the id execution returned); a set over an existing alias
-        // reverts to the prior text (same target, same id); a removal
-        // reverts to re-setting the prior entry.
-        case .setAlias(let accessoryId, let serviceId, _):
-            if let prior = graph.aliases.first(where: { $0.accessoryId == accessoryId && $0.serviceId == serviceId }) {
-                return BuiltRevert(
-                    operations: [.setAlias(accessoryId: accessoryId, serviceId: serviceId, alias: prior.alias)],
-                    memberRestore: nil, recreatedNames: []
-                )
-            }
-            guard let id = createdId else { return nil }
-            return BuiltRevert(
-                operations: [.removeAlias(aliasId: id)],
-                memberRestore: nil, recreatedNames: []
-            )
-        case .removeAlias(let aliasId):
-            guard let prior = graph.aliases.first(where: { $0.id == aliasId }) else { return nil }
-            return BuiltRevert(
-                operations: [.setAlias(
-                    accessoryId: prior.accessoryId, serviceId: prior.serviceId, alias: prior.alias
-                )],
                 memberRestore: nil, recreatedNames: []
             )
 
@@ -450,7 +441,7 @@ enum RevertPlanBuilder {
     /// against the pre-execution graph for an assignment's prior room, and
     /// against the post-execution graph for a deletion's displaced members.
     private static func postExecutionRoom(of accessoryId: String, in graph: HomeGraph) -> String? {
-        for room in graph.homes.first?.rooms ?? [] where room.accessories.contains(where: { $0.id == accessoryId }) {
+        for room in graph.homes.flatMap(\.rooms) where room.accessories.contains(where: { $0.id == accessoryId }) {
             return room.id
         }
         return nil
@@ -473,8 +464,8 @@ enum RevertPlanBuilder {
             // action re-addresses the same gang via its pinned service id
             // spelling (serviceIndex when the read-back carried one).
             specs.append(SceneActionSpec(
-                accessoryId: accessoryId, service: action.service,
-                serviceIndex: action.serviceIndex,
+                accessoryId: accessoryId, service: action.serviceId ?? (action.serviceIndex == nil ? action.service : nil),
+                serviceIndex: action.serviceId == nil ? action.serviceIndex : nil,
                 characteristic: action.characteristic,
                 value: HomeKitValue(rendered: action.valueDescription)
             ))
@@ -482,12 +473,15 @@ enum RevertPlanBuilder {
         return specs
     }
 
-    private static func eventSpecs(from events: [HomeGraph.EventRef]) -> [TriggerEventSpec]? {
+    static func eventSpecs(from events: [HomeGraph.EventRef]) -> [TriggerEventSpec]? {
         var specs: [TriggerEventSpec] = []
         for event in events {
             switch event.type {
             case "presence":
-                specs.append(.presence(atHome: event.valueDescription == "atHome"))
+                if let change = event.presenceChange { specs.append(.transition(change)) }
+                else if ["atHome", "notAtHome", "away"].contains(event.valueDescription ?? ""), event.presenceUsers != "currentUser" {
+                    specs.append(.presence(atHome: event.valueDescription == "atHome"))
+                } else { return nil }
             case "characteristic":
                 guard let accessoryId = event.accessoryId, let characteristic = event.characteristicType else {
                     return nil
@@ -496,7 +490,8 @@ enum RevertPlanBuilder {
                 specs.append(.characteristic(
                     accessoryId: accessoryId, characteristic: characteristic,
                     value: event.valueDescription.map { HomeKitValue(rendered: $0) },
-                    op: op == .equal ? nil : op
+                    op: op == .equal ? nil : op, service: event.serviceId,
+                    serviceIndex: event.serviceId == nil ? event.serviceIndex : nil
                 ))
             case "significantTime":
                 // The kind marker rides `characteristicType` in the canonical
@@ -519,8 +514,8 @@ enum RevertPlanBuilder {
                 else { return nil }
                 specs.append(.programmableSwitch(
                     accessoryId: accessoryId,
-                    service: nil,
-                    serviceIndex: event.serviceIndex,
+                    service: event.serviceId,
+                    serviceIndex: event.serviceId == nil ? event.serviceIndex : nil,
                     press: press
                 ))
             default:
@@ -555,5 +550,18 @@ extension HomeKitValue {
         } else {
             self = .string(rendered)
         }
+    }
+}
+
+extension RevertPlan {
+    /// A journal checkpoint is useful only for independent room assignments.
+    func movePrefix(_ count: Int) -> RevertPlan? {
+        guard count > 0, count <= operations.count, operations.count == executed.count,
+              operations.allSatisfy({ if case .assignAccessoryToRoom = $0 { return true }; return false })
+        else { return nil }
+        return RevertPlan(
+            operations: Array(operations.prefix(count)), memberRestore: nil, recreatedNames: [], memberLocations: [:],
+            executed: Array(executed.prefix(count)), createdIds: Array(createdIds.prefix(count))
+        )
     }
 }
