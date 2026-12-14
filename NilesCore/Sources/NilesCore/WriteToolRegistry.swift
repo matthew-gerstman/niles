@@ -63,7 +63,7 @@ public struct WriteToolRegistry: Sendable {
                         "Missing required argument “accessoryId”."
                     )
                 }
-                let graph = try await store.homeKit.snapshot()
+                let graph = try await store.homeKit.configuration()
                 let references = try ProposalPlanner.planAccessoryMigration(
                     accessoryId: accessoryId, graph: graph
                 )
@@ -94,13 +94,13 @@ public struct WriteToolRegistry: Sendable {
     /// clients, accessory ids for the agent) is described on each schema's
     /// own arguments, never in the shared text.
     static let createDescription =
-        "Create an object: a room, zone, scene, group, or automation (timer or event trigger). Payload depends on kind — groups take a member list, scenes take actions (characteristic writes — Niles never executes scenes), timers take a fire date and optional recurrence, event triggers take events. Automations are created DISABLED — arming one requires a separate set_trigger_state approval. Zone names are unique per home. Kind \"alias\" sets a user-defined device alias (pass accessoryId and alias). Execution, undo, batching, and migration are resources too: kind \"scene-execution\" runs a scene now, kind \"undo\" stages the paired revert of an executed proposal (pass its proposalId — the revert itself waits for approval), kind \"batch\" wraps 1–20 operations into one proposal, and kind \"accessory-migration\" stages the migrate_actions rewrite (pass accessoryId and replacementId); the friendlier wrappers are execute_scene, stage_batch, and migrate_actions."
+        "Create an object: a room, zone, scene, group, or automation (timer or event trigger). Payload depends on kind — groups take a member list, scenes take saved actions, timers take a fire date and optional recurrence, event triggers take events. Automations are created DISABLED — arming one requires a separate set_trigger_state approval. Zone names are unique per home. For other requests, kind \"undo\" stages the paired revert of an executed proposal (pass its proposalId — the revert itself waits for approval), kind \"batch\" wraps 1–100 operations into one proposal, and kind \"accessory-migration\" stages the migrate_actions rewrite (pass accessoryId and replacementId)."
     static let updateDescription =
         "Replace an object's complete contents — declarative: anything absent from the list is removed. Groups take members, zones take rooms, scenes take actions (characteristic writes), and event triggers take events (plus optional endEvents, recurrences, executeOnce, or a new sceneId). Timer triggers have no event list — set_trigger_state moves their schedule, and arming is always its own proposal. Editing never changes a trigger's armed state."
     static let renameDescription =
-        "Rename a room, zone, scene, accessory group, or accessory by id — resolve the id with search or get_details first."
+        "Rename a room, zone, scene, service group, automation, or accessory by id — resolve the id with search or get_details first."
     static let deleteDescription =
-        "DESTRUCTIVE. Delete an object by id: a room, zone, scene, accessory group, accessory, or automation trigger. Per-type consequences — where a room's accessories go, which triggers a deleted scene leaves behind — appear on the review card; for a scene, pass deleteLinkedTriggers to delete those too."
+        "DESTRUCTIVE. Delete an object by id: a room, zone, scene, service group, accessory, or automation trigger. Per-type consequences — where a room's accessories go, which triggers a deleted scene leaves behind — appear on the review card; for a scene, pass deleteLinkedTriggers to delete those too."
     static let getProposalDescription =
         "Read one proposal's current state: staged/approved/executed/denied/expired/failed, its diff, the recorded evidence after execution, or the error if execution failed. Poll after every write to learn the outcome."
     static let assignAccessoryToRoomDescription = "Move an accessory to a different room."
@@ -109,12 +109,12 @@ public struct WriteToolRegistry: Sendable {
     static let createWebhookDescription =
         "Configure a webhook: matching home events (characteristic changes, reachability flips, scene executions — read them with get_events) are POSTed as signed state-only payloads to your endpoint. Event observation is read-only; configuring the webhook is a staged write whose review card shows the URL, the trigger list, and whether a token is configured (the token itself lives in the Keychain and is never serialized). Capture and delivery are foreground-only: nothing is observed or delivered while Niles is closed or in the background."
     static let renameServiceDescription =
-        "Rename one service of an accessory — one gang of a multi-gang accessory (e.g. the second button bank of a 4-gang switch). Address the service with exactly one selector: service (its id, name, or type) or serviceIndex (its 1-based Label Index, from get_rooms full detail). Ambiguous selectors fail naming every candidate; renames never fail silently onto the wrong gang. Display As is not supported — HomeKit exposes no public write for it."
+        "Rename one service of an accessory — one gang of a multi-gang accessory (e.g. the second button bank of a 4-gang switch). Address the service with exactly one selector: service (its id, name, or type) or serviceIndex (its 1-based Label Index, from get_details for the accessory). Ambiguous selectors fail naming every candidate; renames never fail silently onto the wrong gang. Use set_display_as for display categories."
     /// The W3 migration contract. The constraint is stated in the tool's
     /// own voice, plainly — an agent that doesn't know the limit can't
     /// warn the human about it.
     static let migrateActionsDescription =
-        "Migrate automations off a dead accessory. apply omitted or false: READ-ONLY — lists every visible scene action and readable trigger event referencing accessoryId, stages nothing. apply: true STAGES ONE PROPOSAL rewriting those references to replacementId (same home); the review card carries the full before/after list, approval applies it, and create(kind: \"undo\", proposalId) restores the originals. CONSTRAINT: visible scenes and readable trigger events only — hidden automation-only action sets are Apple-private and are NOT migrated, and unreadable (foreign) trigger parts are left untouched; surface that limit to the human before staging."
+        "List the scene actions and trigger events referencing accessoryId. By default this is read-only. With apply: true, stage a single review for migration to a compatible replacementId in the same home. Automation-owned and incomplete action sets are listed as readOnly and skipped. If a referenced event cannot be read or the replacement lacks a unique compatible channel, staging fails."
 
     /// The staging contract carried on every MCP write listing. The agent
     /// catalog strips exactly this suffix to recover the plain text.
@@ -162,18 +162,19 @@ public struct WriteToolRegistry: Sendable {
                 [
                     "kind": .object([
                         "type": .string("string"),
-                        "description": .string("What to create: \"room\", \"zone\", \"scene\", \"group\", \"timer\" (timer automation), \"event\" (event automation), \"scene-execution\" (run a scene now — pass sceneId), \"undo\" (stage the revert of an executed proposal — pass proposalId), \"batch\" (1–20 operations, same shape as stage_batch), or \"accessory-migration\" (rewrite a replaced accessory's references — pass accessoryId and replacementId)."),
+                        "description": .string("What to create: \"room\", \"zone\", \"scene\", \"group\", \"timer\" (timer automation), \"event\" (event automation), \"undo\" (stage the revert of an executed proposal — pass proposalId), \"batch\" (1–100 operations, same shape as stage_batch), or \"accessory-migration\" (rewrite a replaced accessory's references — pass accessoryId and replacementId)."),
                     ]),
-                    "homeId": stringProperty("The home to create the object in (from get_homes). Action resources (scene-execution, undo, batch, accessory-migration) take none."),
+                    "homeId": stringProperty("The home to create the object in (from get_details). Action resources (undo, batch, accessory-migration) take none."),
                     "accessoryId": stringProperty("accessory-migration only: the accessory being replaced."),
                     "replacementId": stringProperty("accessory-migration only: the replacement accessory (same home)."),
                     "name": stringProperty("The new object's name. Action resources take none."),
+                    "operations": Self.batchOperationsProperty,
                     "proposalId": stringProperty("Undo only: the executed proposal to revert (from get_proposal)."),
                     "actions": sceneActionsProperty,
                     "serviceIds": .object([
                         "type": .string("array"),
                         "items": .object(["type": .string("string")]),
-                        "description": .string("Groups only: the services to group (from get_service_groups); omit for an empty group."),
+                        "description": .string("Groups only: the services to group (from get_details); omit for an empty group."),
                     ]),
                     "fireDate": stringProperty("Timers only: first fire time, ISO-8601, e.g. 2026-11-09T07:30:00Z."),
                     "recurrence": .object([
@@ -188,9 +189,9 @@ public struct WriteToolRegistry: Sendable {
                         "type": .string("boolean"),
                         "description": .string("Event automations only: true runs the trigger once and HomeKit disables it afterwards."),
                     ]),
-                    "sceneId": stringProperty("Timers and event automations only: optional scene the trigger runs when it fires (from get_scenes)."),
+                    "sceneId": stringProperty("Timers and event automations only: optional scene the trigger runs when it fires (from get_details)."),
                 ],
-                required: ["kind", "homeId", "name"]
+                required: ["kind"]
             ),
             annotations: Tool.Annotations(readOnlyHint: false)
         ),
@@ -203,15 +204,17 @@ public struct WriteToolRegistry: Sendable {
                     "members": .object([
                         "type": .string("array"),
                         "items": .object(["type": .string("string")]),
-                        "description": .string("Groups only: every service the group should contain (from get_service_groups)."),
+                        "description": .string("Groups only: every service the group should contain (from get_details)."),
                     ]),
                     "rooms": .object([
                         "type": .string("array"),
                         "items": .object(["type": .string("string")]),
-                        "description": .string("Zones only: every room the zone should contain (from get_rooms)."),
+                        "description": .string("Zones only: every room the zone should contain (from get_details)."),
                     ]),
                     "actions": sceneActionsProperty,
-                    "events": triggerEventsProperty("Event triggers only: the full replacement event list that can activate the trigger."),
+                    "events": triggerEventsProperty("Event automations only. Replaces the entire list unless appendEvents or replaceEventId is supplied."),
+                    "appendEvents": .object(["type": .string("boolean"), "description": .string("Append the supplied events to the current list.")]),
+                    "replaceEventId": stringProperty("Only replace this event from get_details. Supply one new event in events."),
                     "endEvents": triggerEventsProperty(
                         "Event triggers only: optional replacement end events; omit to leave them unchanged, pass [] to clear."
                     ),
@@ -227,7 +230,7 @@ public struct WriteToolRegistry: Sendable {
                         "description": .string("Event triggers only: true runs the trigger once and HomeKit disables it afterwards; omit to leave unchanged."),
                     ]),
                     "sceneId": stringProperty(
-                        "Event triggers only: optional scene the trigger runs when it fires (from get_scenes); re-points the trigger when passed, leaves the current scene untouched when omitted."
+                        "Event triggers only: optional scene the trigger runs when it fires (from get_details); re-points the trigger when passed, leaves the current scene untouched when omitted."
                     ),
                 ],
                 required: ["entityId"]
@@ -237,7 +240,7 @@ public struct WriteToolRegistry: Sendable {
         Tool(
             name: "stage_batch",
             description:
-                "Stage 1–20 operations as ONE proposal — one review card, one notification, one approval. "
+                "Stage 1–100 operations as ONE proposal — one review card, one notification, one approval. "
                 + "Each entry is {tool, arguments} naming a staged write tool (everything except get_proposal) with its normal arguments. "
                 + "Every entry is planned against the same home snapshot: if any would fail — unknown object, bad value — the whole batch is rejected with per-entry errors and nothing is staged. "
                 + "Approval applies every operation in order; if one fails partway, the read-back evidence shows which applied — there is no rollback. "
@@ -251,10 +254,10 @@ public struct WriteToolRegistry: Sendable {
         ),
         Tool(
             name: "create_room",
-            description: "DEPRECATED — prefer create(kind: \"room\", homeId, name). Create a room in a home. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles on the iPhone. Returns the proposal id immediately; poll get_proposal to learn whether it was approved.",
+            description: "DEPRECATED — prefer create(kind: \"room\", homeId, name). Create a room in a home. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Returns the proposal id immediately; poll get_proposal to learn whether it was approved.",
             inputSchema: objectSchema(
                 [
-                    "homeId": stringProperty("The home to create the room in (from get_homes)."),
+                    "homeId": stringProperty("The home to create the room in (from get_details)."),
                     "name": stringProperty("The new room's name."),
                 ],
                 required: ["homeId", "name"]
@@ -266,7 +269,7 @@ public struct WriteToolRegistry: Sendable {
             description: "DEPRECATED — prefer rename(entityId, newName). Rename a room. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
             inputSchema: objectSchema(
                 [
-                    "roomId": stringProperty("The room to rename (from get_rooms)."),
+                    "roomId": stringProperty("The room to rename (from get_details)."),
                     "name": stringProperty("The room's new name."),
                 ],
                 required: ["roomId", "name"]
@@ -277,7 +280,7 @@ public struct WriteToolRegistry: Sendable {
             name: "delete_room",
             description: "DEPRECATED — prefer delete(entityId). Delete a room. Its accessories move to the default room (HomeKit behavior; the review card says which). DESTRUCTIVE. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
             inputSchema: objectSchema(
-                ["roomId": stringProperty("The room to delete (from get_rooms).")],
+                ["roomId": stringProperty("The room to delete (from get_details).")],
                 required: ["roomId"]
             ),
             annotations: Tool.Annotations(readOnlyHint: false, destructiveHint: true)
@@ -287,11 +290,11 @@ public struct WriteToolRegistry: Sendable {
             description: "DEPRECATED — prefer update(entityId, rooms:). Set a zone's complete room membership — declarative: pass every room the zone should contain; rooms absent from the list are removed, and the review card shows both. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
             inputSchema: objectSchema(
                 [
-                    "zoneId": stringProperty("The zone to update (from get_zones)."),
+                    "zoneId": stringProperty("The zone to update (from get_details)."),
                     "roomIds": .object([
                         "type": .string("array"),
                         "items": .object(["type": .string("string")]),
-                        "description": .string("Every room the zone should contain (from get_rooms)."),
+                        "description": .string("Every room the zone should contain (from get_details)."),
                     ]),
                 ],
                 required: ["zoneId", "roomIds"]
@@ -303,7 +306,7 @@ public struct WriteToolRegistry: Sendable {
             description: "DEPRECATED — prefer create(kind: \"zone\", homeId, name). Create an empty zone (e.g. 'Upstairs'); add rooms with set_zone_rooms. Zone names are unique within a home. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
             inputSchema: objectSchema(
                 [
-                    "homeId": stringProperty("The home to create the zone in (from get_homes)."),
+                    "homeId": stringProperty("The home to create the zone in (from get_details)."),
                     "name": stringProperty("The new zone's name."),
                 ],
                 required: ["homeId", "name"]
@@ -315,7 +318,7 @@ public struct WriteToolRegistry: Sendable {
             description: "DEPRECATED — prefer rename(entityId, newName). Rename a zone. Its rooms are unaffected. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
             inputSchema: objectSchema(
                 [
-                    "zoneId": stringProperty("The zone to rename (from get_zones)."),
+                    "zoneId": stringProperty("The zone to rename (from get_details)."),
                     "name": stringProperty("The zone's new name."),
                 ],
                 required: ["zoneId", "name"]
@@ -326,17 +329,17 @@ public struct WriteToolRegistry: Sendable {
             name: "delete_zone",
             description: "DEPRECATED — prefer delete(entityId). Delete a zone. Its rooms survive untouched — only the grouping is removed (the review card says which rooms were grouped). DESTRUCTIVE. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
             inputSchema: objectSchema(
-                ["zoneId": stringProperty("The zone to delete (from get_zones).")],
+                ["zoneId": stringProperty("The zone to delete (from get_details).")],
                 required: ["zoneId"]
             ),
             annotations: Tool.Annotations(readOnlyHint: false, destructiveHint: true)
         ),
         Tool(
             name: "create_scene",
-            description: "DEPRECATED — prefer create(kind: \"scene\", homeId, name, actions:). Create a scene (HomeKit action set) whose actions are characteristic writes. Niles stages scenes; it never executes them — running the scene stays in the Home app or Siri. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
+            description: "DEPRECATED — prefer create(kind: \"scene\", homeId, name, actions:). Create a scene (HomeKit action set) whose actions are characteristic writes. Run it separately using execute_scene. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
             inputSchema: objectSchema(
                 [
-                    "homeId": stringProperty("The home to create the scene in (from get_homes)."),
+                    "homeId": stringProperty("The home to create the scene in (from get_details)."),
                     "name": stringProperty("The new scene's name."),
                     "actions": sceneActionsProperty,
                 ],
@@ -349,7 +352,7 @@ public struct WriteToolRegistry: Sendable {
             description: "DEPRECATED — prefer update(entityId, actions:). Set a scene's complete action list — declarative: actions absent from the list are removed. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
             inputSchema: objectSchema(
                 [
-                    "sceneId": stringProperty("The scene to update (from get_scenes)."),
+                    "sceneId": stringProperty("The scene to update (from get_details)."),
                     "actions": sceneActionsProperty,
                 ],
                 required: ["sceneId", "actions"]
@@ -361,7 +364,7 @@ public struct WriteToolRegistry: Sendable {
             description: "DEPRECATED — prefer rename(entityId, newName). Rename a scene (HomeKit action set). Scene names are unique across all homes. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
             inputSchema: objectSchema(
                 [
-                    "sceneId": stringProperty("The scene to rename (from get_scenes)."),
+                    "sceneId": stringProperty("The scene to rename (from get_details)."),
                     "name": stringProperty("The scene's new name."),
                 ],
                 required: ["sceneId", "name"]
@@ -373,7 +376,7 @@ public struct WriteToolRegistry: Sendable {
             description: "DEPRECATED — prefer delete(entityId). Delete a scene. Any trigger that runs it keeps existing but no longer runs anything — the review card names every linked trigger; pass deleteLinkedTriggers to delete those too. DESTRUCTIVE. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
             inputSchema: objectSchema(
                 [
-                    "sceneId": stringProperty("The scene to delete (from get_scenes)."),
+                    "sceneId": stringProperty("The scene to delete (from get_details)."),
                     "deleteLinkedTriggers": .object([
                         "type": .string("boolean"),
                         "description": .string("true also deletes every trigger that runs this scene; omit or false keeps them (they run nothing)."),
@@ -387,21 +390,21 @@ public struct WriteToolRegistry: Sendable {
             name: "execute_scene",
             description: "Run a scene NOW — every action applies to the devices as soon as a human approves it (device-immediate; the review card says so). HomeKit refuses to execute an empty scene. STAGES A PROPOSAL — nothing runs until a human approves it in Niles. Poll get_proposal afterwards.",
             inputSchema: objectSchema(
-                ["sceneId": stringProperty("The scene to run (from get_scenes).")],
+                ["sceneId": stringProperty("The scene to run (from get_details).")],
                 required: ["sceneId"]
             ),
             annotations: Tool.Annotations(readOnlyHint: false)
         ),
         Tool(
             name: "write_characteristic",
-            description: "Write a value to one of an accessory's characteristics NOW — the change applies to the device as soon as a human approves it (device-immediate; the review card shows the current and target values). The target matches by friendly name or type UUID, e.g. On, Brightness, or 00000008-0000-1000-8000-0026BB765291. On a multi-gang accessory, pass serviceIndex to pick the gang. The value must fit the characteristic's declared metadata (type and range) or staging rejects it. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
+            description: "Write a value to one of an accessory's characteristics NOW — the change applies to the device as soon as a human approves it (device-immediate; the review card shows the current and target values). The target matches by friendly name or type UUID, e.g. On, Brightness, or 00000008-0000-1000-8000-0026BB765291. When multiple channels match, pass the exact service ID as service or a unique serviceIndex. The value must fit the characteristic's declared metadata (type and range) or staging rejects it. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
             inputSchema: objectSchema(
                 [
-                    "accessoryId": stringProperty("The accessory to write (from get_rooms)."),
-                    "service": stringProperty("Optional service name, type, or id; defaults to the first service carrying the characteristic. Pass this OR serviceIndex, never both."),
+                    "accessoryId": stringProperty("The accessory to write (from get_details)."),
+                    "service": stringProperty("Service ID, name or type. Required if multiple services carry this characteristic. Pass this OR serviceIndex, never both."),
                     "serviceIndex": .object([
                         "type": .string("integer"),
-                        "description": .string("Optional 1-based ServiceLabelIndex — which gang of a multi-gang accessory to write (from get_rooms detail \"full\"). Pass this OR service, never both."),
+                        "description": .string("Optional 1-based ServiceLabelIndex — which gang of a multi-gang accessory to write (from get_details for the accessory). Pass this OR service, never both."),
                     ]),
                     "characteristic": stringProperty("The characteristic to write, by friendly name or type UUID, e.g. On or Brightness."),
                     "value": .object([
@@ -417,7 +420,7 @@ public struct WriteToolRegistry: Sendable {
             description: "DEPRECATED — prefer create(kind: \"group\", homeId, name, serviceIds:). Create an empty service group (e.g. 'Desk Lamps'); add members with set_service_group_members. Groups contain services, not accessories. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
             inputSchema: objectSchema(
                 [
-                    "homeId": stringProperty("The home to create the group in (from get_homes)."),
+                    "homeId": stringProperty("The home to create the group in (from get_details)."),
                     "name": stringProperty("The new group's name."),
                 ],
                 required: ["homeId", "name"]
@@ -429,7 +432,7 @@ public struct WriteToolRegistry: Sendable {
             description: "DEPRECATED — prefer rename(entityId, newName). Rename a service group. Its members and devices are unaffected. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
             inputSchema: objectSchema(
                 [
-                    "groupId": stringProperty("The group to rename (from get_service_groups)."),
+                    "groupId": stringProperty("The group to rename (from get_details)."),
                     "name": stringProperty("The group's new name."),
                 ],
                 required: ["groupId", "name"]
@@ -438,14 +441,14 @@ public struct WriteToolRegistry: Sendable {
         ),
         Tool(
             name: "set_service_group_members",
-            description: "DEPRECATED — prefer update(entityId, members:). Set a service group's complete membership — declarative: services absent from the list are removed. Service ids come from get_service_groups. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
+            description: "DEPRECATED — prefer update(entityId, members:). Set a service group's complete membership — declarative: services absent from the list are removed. Service ids come from get_details. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
             inputSchema: objectSchema(
                 [
-                    "groupId": stringProperty("The group to update (from get_service_groups)."),
+                    "groupId": stringProperty("The group to update (from get_details)."),
                     "serviceIds": .object([
                         "type": .string("array"),
                         "items": .object(["type": .string("string")]),
-                        "description": .string("Every service the group should contain (from get_service_groups)."),
+                        "description": .string("Every service the group should contain (from get_details)."),
                     ]),
                 ],
                 required: ["groupId", "serviceIds"]
@@ -456,24 +459,24 @@ public struct WriteToolRegistry: Sendable {
             name: "delete_service_group",
             description: "DEPRECATED — prefer delete(entityId). Delete a service group. Devices are unaffected — a group is a label over services. DESTRUCTIVE. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
             inputSchema: objectSchema(
-                ["groupId": stringProperty("The group to delete (from get_service_groups).")],
+                ["groupId": stringProperty("The group to delete (from get_details).")],
                 required: ["groupId"]
             ),
             annotations: Tool.Annotations(readOnlyHint: false, destructiveHint: true)
         ),
         Tool(
             name: "create_timer_trigger",
-            description: "DEPRECATED — prefer create(kind: \"timer\", homeId, name, fireDate:). Create a timer automation (HomeKit HMTimerTrigger) with a fire date and optional recurrence. Created DISABLED — arming it requires a separate set_trigger_state approval, so an automation can never silently start running. Optionally runs an existing scene (sceneId from get_scenes). STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
+            description: "DEPRECATED — prefer create(kind: \"timer\", homeId, name, fireDate:). Create a timer automation (HomeKit HMTimerTrigger) with a fire date and optional recurrence. Created DISABLED — arming it requires a separate set_trigger_state approval, so an automation can never silently start running. Optionally runs an existing scene (sceneId from get_details). STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
             inputSchema: objectSchema(
                 [
-                    "homeId": stringProperty("The home to create the trigger in (from get_homes)."),
+                    "homeId": stringProperty("The home to create the trigger in (from get_details)."),
                     "name": stringProperty("The new trigger's name."),
                     "fireDate": stringProperty("First fire time, ISO-8601, e.g. 2026-11-09T07:30:00Z."),
                     "recurrence": .object([
                         "type": .string("object"),
                         "description": .string("Optional repeat rule as date components, e.g. {\"weekday\": 1, \"hour\": 7, \"minute\": 30}. Omit for a one-shot trigger."),
                     ]),
-                    "sceneId": stringProperty("Optional scene the trigger runs when it fires (from get_scenes)."),
+                    "sceneId": stringProperty("Optional scene the trigger runs when it fires (from get_details)."),
                 ],
                 required: ["homeId", "name", "fireDate"]
             ),
@@ -481,10 +484,10 @@ public struct WriteToolRegistry: Sendable {
         ),
         Tool(
             name: "create_event_trigger",
-            description: "DEPRECATED — prefer create(kind: \"event\", homeId, name, events:). Create an event automation (HomeKit HMEventTrigger): characteristic events and/or presence events (atHome/away — presence is evaluated by HomeKit itself, no location access). Optionally restores the prior state after a duration (endEvents) and optionally runs once (executeOnce — HomeKit disables the trigger after its first fire). Created DISABLED — arming it requires a separate set_trigger_state approval. Optionally runs an existing scene (sceneId from get_scenes). STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
+            description: "DEPRECATED — prefer create(kind: \"event\", homeId, name, events:). Create an event automation (HomeKit HMEventTrigger): characteristic events and/or presence events (atHome/away — presence is evaluated by HomeKit itself, no location access). Optionally restores the prior state after a duration (endEvents) and optionally runs once (executeOnce — HomeKit disables the trigger after its first fire). Created DISABLED — arming it requires a separate set_trigger_state approval. Optionally runs an existing scene (sceneId from get_details). STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
             inputSchema: objectSchema(
                 [
-                    "homeId": stringProperty("The home to create the trigger in (from get_homes)."),
+                    "homeId": stringProperty("The home to create the trigger in (from get_details)."),
                     "name": stringProperty("The new trigger's name."),
                     "events": triggerEventsProperty("Every event that can activate the trigger."),
                     "endEvents": triggerEventsProperty(
@@ -494,7 +497,7 @@ public struct WriteToolRegistry: Sendable {
                         "type": .string("boolean"),
                         "description": .string("true runs the trigger once and HomeKit disables it afterwards."),
                     ]),
-                    "sceneId": stringProperty("Optional scene the trigger runs when it fires (from get_scenes)."),
+                    "sceneId": stringProperty("Optional scene the trigger runs when it fires (from get_details)."),
                 ],
                 required: ["homeId", "name", "events"]
             ),
@@ -505,7 +508,7 @@ public struct WriteToolRegistry: Sendable {
             description: "DEPRECATED — prefer update(entityId, events: …). Edit an event automation's contents: replace its events (declarative — the full list; presence events re-derive their predicate), and optionally its end events, days-of-week recurrences, or run-once behavior, and optionally re-point it at a different scene. Editing never changes the trigger's armed state — a disabled trigger stays disabled; arming stays a separate set_trigger_state approval. Timer triggers have no events; use set_trigger_state to move their schedule. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
             inputSchema: objectSchema(
                 [
-                    "triggerId": stringProperty("The event trigger to edit (from get_triggers)."),
+                    "triggerId": stringProperty("The event trigger to edit (from get_details)."),
                     "events": triggerEventsProperty("The full replacement event list that can activate the trigger."),
                     "endEvents": triggerEventsProperty(
                         "Optional replacement end events; omit to leave them unchanged, pass [] to clear."
@@ -522,7 +525,7 @@ public struct WriteToolRegistry: Sendable {
                         "description": .string("true runs the trigger once and HomeKit disables it afterwards; omit to leave unchanged."),
                     ]),
                     "sceneId": stringProperty(
-                        "Optional scene the trigger runs when it fires (from get_scenes); re-points the trigger when passed, leaves the current scene untouched when omitted."
+                        "Optional scene the trigger runs when it fires (from get_details); re-points the trigger when passed, leaves the current scene untouched when omitted."
                     ),
                 ],
                 required: ["triggerId", "events"]
@@ -534,7 +537,7 @@ public struct WriteToolRegistry: Sendable {
             description: "Enable or disable an automation trigger — the arm/disarm step. Enabling is ALWAYS a separate proposal from creating the trigger: an agent can never silently flip an automation on. Also moves a timer trigger's fireDate/recurrence in the same approval. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
             inputSchema: objectSchema(
                 [
-                    "triggerId": stringProperty("The trigger to update (from get_triggers)."),
+                    "triggerId": stringProperty("The trigger to update (from get_details)."),
                     "enabled": .object(["type": .string("boolean"), "description": .string("true to arm, false to disarm.")]),
                     "fireDate": stringProperty("Optional new first fire time, ISO-8601 (timer triggers only)."),
                     "recurrence": .object([
@@ -550,7 +553,7 @@ public struct WriteToolRegistry: Sendable {
             name: "delete_trigger",
             description: "DEPRECATED — prefer delete(entityId). Delete an automation trigger — it stops firing immediately. DESTRUCTIVE. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
             inputSchema: objectSchema(
-                ["triggerId": stringProperty("The trigger to delete (from get_triggers).")],
+                ["triggerId": stringProperty("The trigger to delete (from get_details).")],
                 required: ["triggerId"]
             ),
             annotations: Tool.Annotations(readOnlyHint: false, destructiveHint: true)
@@ -560,7 +563,7 @@ public struct WriteToolRegistry: Sendable {
             description: "DEPRECATED — prefer rename(entityId, newName). Rename an accessory (e.g. a lamp) as it appears across HomeKit. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
             inputSchema: objectSchema(
                 [
-                    "accessoryId": stringProperty("The accessory to rename (from get_rooms)."),
+                    "accessoryId": stringProperty("The accessory to rename (from get_details)."),
                     "name": stringProperty("The new accessory name."),
                 ],
                 required: ["accessoryId", "name"]
@@ -568,15 +571,25 @@ public struct WriteToolRegistry: Sendable {
             annotations: Tool.Annotations(readOnlyHint: false)
         ),
         Tool(
+            name: "set_display_as",
+            description: "Change how a switch or outlet appears in Apple Home. Use default to reset." + Self.stagingSuffix,
+            inputSchema: objectSchema([
+                "accessoryId": stringProperty("The accessory ID from search."),
+                "serviceId": stringProperty("The exact switch or outlet service ID from get_details."),
+                "displayAs": .object(["type": .string("string"), "enum": .array(["light", "fan", "default"].map(Value.string))])
+            ], required: ["accessoryId", "serviceId", "displayAs"]),
+            annotations: .init(readOnlyHint: false)
+        ),
+        Tool(
             name: "rename_service",
             description: Self.renameServiceDescription + Self.stagingSuffix,
             inputSchema: objectSchema(
                 [
-                    "accessoryId": stringProperty("The accessory whose service is renamed (from get_rooms)."),
+                    "accessoryId": stringProperty("The accessory whose service is renamed (from get_details)."),
                     "service": stringProperty("Selector, spelling 1 of 2: the service's id, name, or type. Pass this OR serviceIndex, never both."),
                     "serviceIndex": .object([
                         "type": .string("integer"),
-                        "description": .string("Selector, spelling 2 of 2: the service's 1-based Label Index — which gang of a multi-gang accessory (from get_rooms detail \"full\"). Pass this OR service, never both."),
+                        "description": .string("Selector, spelling 2 of 2: the service's 1-based Label Index — which gang of a multi-gang accessory (from get_details for the accessory). Pass this OR service, never both."),
                     ]),
                     "name": stringProperty("The service's new name."),
                 ],
@@ -588,7 +601,7 @@ public struct WriteToolRegistry: Sendable {
             name: "identify_accessory",
             description: "Identify an accessory: it flashes its light or beeps so a human can spot it. Harmless but physical. Rejected at staging when the accessory has no Identify capability. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
             inputSchema: objectSchema(
-                ["accessoryId": stringProperty("The accessory to identify (from get_rooms).")],
+                ["accessoryId": stringProperty("The accessory to identify (from get_details).")],
                 required: ["accessoryId"]
             ),
             annotations: Tool.Annotations(readOnlyHint: false)
@@ -598,8 +611,8 @@ public struct WriteToolRegistry: Sendable {
             description: Self.assignAccessoryToRoomDescription + Self.stagingSuffix,
             inputSchema: objectSchema(
                 [
-                    "accessoryId": stringProperty("The accessory to move (from get_rooms)."),
-                    "roomId": stringProperty("The destination room (from get_rooms)."),
+                    "accessoryId": stringProperty("The accessory to move (from get_details)."),
+                    "roomId": stringProperty("The destination room (from get_details)."),
                 ],
                 required: ["accessoryId", "roomId"]
             ),
@@ -609,7 +622,7 @@ public struct WriteToolRegistry: Sendable {
             name: "unblock_accessory",
             description: "Unblock an accessory HomeKit has blocked (e.g. a paused or misbehaving bridge device) so it runs again. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
             inputSchema: objectSchema(
-                ["accessoryId": stringProperty("The accessory to unblock (from get_rooms).")],
+                ["accessoryId": stringProperty("The accessory to unblock (from get_details).")],
                 required: ["accessoryId"]
             ),
             annotations: Tool.Annotations(readOnlyHint: false)
@@ -619,7 +632,7 @@ public struct WriteToolRegistry: Sendable {
             description: Self.migrateActionsDescription,
             inputSchema: objectSchema(
                 [
-                    "accessoryId": stringProperty("The accessory being replaced (from get_rooms)."),
+                    "accessoryId": stringProperty("The accessory being replaced (from get_details)."),
                     "replacementId": stringProperty("The replacement accessory (same home) that takes over the references. Required with apply: true."),
                     "apply": .object([
                         "type": .string("boolean"),
@@ -634,7 +647,7 @@ public struct WriteToolRegistry: Sendable {
             name: "remove_accessory",
             description: "DEPRECATED — prefer delete(entityId). Remove an accessory from the home — its services leave their service groups, its scene actions die, and triggers watching its characteristics stop working. The review card lists every affected scene, group, and trigger. DESTRUCTIVE. STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards.",
             inputSchema: objectSchema(
-                ["accessoryId": stringProperty("The accessory to remove (from get_rooms).")],
+                ["accessoryId": stringProperty("The accessory to remove (from get_details).")],
                 required: ["accessoryId"]
             ),
             annotations: Tool.Annotations(readOnlyHint: false, destructiveHint: true)
@@ -700,42 +713,6 @@ public struct WriteToolRegistry: Sendable {
             ),
             annotations: Tool.Annotations(readOnlyHint: true)
         ),
-        Tool(
-            name: "set_alias",
-            description:
-                "Set a user-friendly alias on an accessory (or one service of it) — the name agents see in get_device_map. "
-                + "Aliases are Niles-side metadata; they change nothing in the Home app or for Siri." + Self.stagingSuffix,
-            inputSchema: objectSchema(
-                [
-                    "accessoryId": stringProperty("The accessory to alias (from get_rooms or get_device_map)."),
-                    "serviceId": stringProperty("Optional: alias one service of the accessory instead of the whole accessory."),
-                    "alias": stringProperty("The alias to set."),
-                ],
-                required: ["accessoryId", "alias"]
-            ),
-            annotations: Tool.Annotations(readOnlyHint: false)
-        ),
-        Tool(
-            name: "update_alias",
-            description: "Rename an existing alias by id (aliases are listed per accessory in get_device_map)." + Self.stagingSuffix,
-            inputSchema: objectSchema(
-                [
-                    "aliasId": stringProperty("The alias to rename (from get_device_map)."),
-                    "alias": stringProperty("The new alias text."),
-                ],
-                required: ["aliasId", "alias"]
-            ),
-            annotations: Tool.Annotations(readOnlyHint: false)
-        ),
-        Tool(
-            name: "remove_alias",
-            description: "Remove a user-defined alias by id. The accessory itself is untouched." + Self.stagingSuffix,
-            inputSchema: objectSchema(
-                ["aliasId": stringProperty("The alias to remove (from get_device_map).")],
-                required: ["aliasId"]
-            ),
-            annotations: Tool.Annotations(readOnlyHint: false)
-        ),
     ]
 
     private static let sceneActionsProperty: Value = .object([
@@ -745,15 +722,15 @@ public struct WriteToolRegistry: Sendable {
             "properties": .object([
                 "accessoryId": .object([
                     "type": .string("string"),
-                    "description": .string("The accessory whose service is written (from get_rooms)."),
+                    "description": .string("The accessory whose service is written (from get_details)."),
                 ]),
                 "service": .object([
                     "type": .string("string"),
-                    "description": .string("Optional service name, type, or id; defaults to the accessory's primary service. Pass this OR serviceIndex, never both."),
+                    "description": .string("Service ID, name or type. Required if multiple services carry this characteristic. Pass this OR serviceIndex, never both."),
                 ]),
                 "serviceIndex": .object([
                     "type": .string("integer"),
-                    "description": .string("Optional 1-based ServiceLabelIndex — which gang of a multi-gang accessory to write (from get_rooms detail \"full\"). Pass this OR service, never both. Without a selector, an ambiguous write warns naming every candidate service."),
+                    "description": .string("Optional 1-based ServiceLabelIndex — which gang of a multi-gang accessory to write (from get_details for the accessory). Pass this OR service, never both. Ambiguous selections are refused. Use the exact service ID from get_device_map."),
                 ]),
                 "characteristic": .object([
                     "type": .string("string"),
@@ -778,7 +755,7 @@ public struct WriteToolRegistry: Sendable {
                 "tool": .object([
                     "type": .string("string"),
                     "description": .string(
-                        "A staged write tool's name, e.g. \"create_scene\", \"rename\", or \"write_characteristic\". set_trigger_state is not accepted — arming is always its own approval."
+                        "A staged write tool's name, e.g. \"create\", \"rename\", or \"update\". set_trigger_state is not accepted — arming is always its own approval."
                     ),
                 ]),
                 "arguments": .object([
@@ -788,7 +765,7 @@ public struct WriteToolRegistry: Sendable {
             ]),
             "required": .array([.string("tool")]),
         ]),
-        "description": .string("1–20 operations, applied in order on approval."),
+        "description": .string("1–100 operations, applied in order on approval."),
     ])
 
     /// Decodes the wire `operations` argument into `BatchOperation`s — the
@@ -821,12 +798,12 @@ public struct WriteToolRegistry: Sendable {
             "items": .object([
                 "type": .string("object"),
                 "description": .string(
-                    "Either a characteristic event {accessoryId, characteristic, value?, operator?} — value omitted means the event fires on any change, operator is one of ==, !=, <, <=, >, >= (omitted means ==) — a button press {accessoryId, press: \"single\" | \"double\" | \"long\", service?|serviceIndex?} (stateful programmable switches — one gang of a multi-button accessory), a presence event {presence: \"atHome\" | \"away\"}, a significant-time event {significantTime: \"sunrise\" | \"sunset\", offsetMinutes?} (main events only), or an auto-revert {durationSeconds: N} (end events only)."
+                    "Either a characteristic event {accessoryId, characteristic, service?|serviceIndex?, value?, operator?} — value omitted means the event fires on any change, operator is one of ==, !=, <, <=, >, >= (omitted means ==) — a button press {accessoryId, press: \"single\" | \"double\" | \"long\", service?|serviceIndex?} (stateful programmable switches — one gang of a multi-button accessory), a presence event {presence: \"atHome\" | \"away\"}, a significant-time event {significantTime: \"sunrise\" | \"sunset\", offsetMinutes?} (main events only), or an auto-revert {durationSeconds: N} (end events only)."
                 ),
                 "properties": .object([
                     "accessoryId": .object([
                         "type": .string("string"),
-                        "description": .string("The accessory whose characteristic is watched — or whose button is pressed (from get_rooms)."),
+                        "description": .string("The accessory whose characteristic is watched — or whose button is pressed (from get_details)."),
                     ]),
                     "press": .object([
                         "type": .string("string"),
@@ -834,11 +811,11 @@ public struct WriteToolRegistry: Sendable {
                     ]),
                     "service": .object([
                         "type": .string("string"),
-                        "description": .string("Button events only: optional service name, type, or id — one gang of a multi-gang accessory. Pass this OR serviceIndex, never both."),
+                        "description": .string("Service ID, name or type for a characteristic or button event. Required for ambiguous channels. Pass this OR serviceIndex, never both."),
                     ]),
                     "serviceIndex": .object([
                         "type": .string("integer"),
-                        "description": .string("Button events only: optional 1-based ServiceLabelIndex — which button of a multi-gang accessory (from get_rooms detail \"full\"). Pass this OR service, never both; an index no service carries is refused."),
+                        "description": .string("Characteristic and button events: optional 1-based ServiceLabelIndex — which button of a multi-gang accessory (from get_details for the accessory). Pass this OR service, never both; an index no service carries is refused."),
                     ]),
                     "characteristic": .object([
                         "type": .string("string"),
@@ -855,7 +832,11 @@ public struct WriteToolRegistry: Sendable {
                     ]),
                     "presence": .object([
                         "type": .string("string"),
-                        "description": .string("\"atHome\" or \"away\" — HomeKit evaluates presence itself; Niles never requests location access."),
+                        "description": .string("everyEntry, everyExit, firstEntry or lastExit. Legacy occupancy values atHome and away are also supported."),
+                    ]),
+                    "users": .object([
+                        "type": .string("string"),
+                        "description": .string("homeUsers (default), or currentUser for everyEntry and everyExit."),
                     ]),
                     "significantTime": .object([
                         "type": .string("string"),
@@ -911,7 +892,7 @@ public struct WriteToolRegistry: Sendable {
 
     private static func stagedSummary(for proposal: Proposal) -> String {
         var lines = [
-            "STAGED — nothing has been applied. A human must approve this in Niles on the iPhone.",
+            "STAGED — nothing has been applied. A human must approve this in Niles.",
             "Proposal \(proposal.id): \(proposal.title)",
         ]
         lines += cardLines(of: proposal)
@@ -966,7 +947,7 @@ public struct WriteToolRegistry: Sendable {
         var lines: [String] = []
         if references.isEmpty {
             lines.append(
-                "No visible scene action or readable trigger event references this accessory. Hidden automation-only action sets are Apple-private and cannot be listed — if one exists, it will not be migrated."
+                "No visible scene action or readable trigger event references this accessory. Automation-owned action sets cannot be migrated."
             )
         } else {
             lines.append(
@@ -985,7 +966,7 @@ public struct WriteToolRegistry: Sendable {
                 )
             }
             lines.append(
-                "⚠ apply: true rewrites visible scenes and readable trigger events only — hidden automation-only action sets are Apple-private and are NOT migrated."
+                "⚠ apply: true rewrites visible scenes and readable trigger events only — automation-owned and incomplete action sets are NOT migrated."
             )
         }
         let text = lines.joined(separator: "\n")
@@ -995,6 +976,7 @@ public struct WriteToolRegistry: Sendable {
             struct SceneRef: Codable {
                 var sceneId: String
                 var sceneName: String
+                var readOnly: Bool
                 var characteristic: String
                 var value: String
             }
@@ -1009,7 +991,7 @@ public struct WriteToolRegistry: Sendable {
         let payload = PlanPayload(
             sceneReferences: references.scenes.map {
                 .init(
-                    sceneId: $0.sceneId, sceneName: $0.sceneName,
+                    sceneId: $0.sceneId, sceneName: $0.sceneName, readOnly: $0.readOnly,
                     characteristic: $0.action.characteristic, value: $0.action.valueDescription
                 )
             },

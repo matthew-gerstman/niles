@@ -233,7 +233,6 @@ extension LiveNilesStore {
                     .init(.note, "— Operation 1 of 4: Create scene “QA Design Round Scene” —"),
                     .init(.add, "Scene “QA Design Round Scene” · created with 1 action"),
                     .init(.add, "Living Room Accent Lights: Power State → 1"),
-                    .init(.note, "⚠ To run this scene later, use execute_scene after approval."),
                     .init(.note, "— Operation 2 of 4: Set “Living Room Accent Lights” Brightness to 50 —"),
                     .init(.add, "Living Room Accent Lights: Brightness 73 → 50"),
                     .init(.note, "⚠ Device-immediate — the value applies to the device the moment this is approved."),

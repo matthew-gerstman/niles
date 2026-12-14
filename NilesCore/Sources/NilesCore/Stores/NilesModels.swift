@@ -38,6 +38,7 @@ public struct NilesProposal: Identifiable, Hashable, Sendable {
     /// claimed, what the home actually showed, and whether they agree.
     /// Empty until the proposal executes.
     public let evidence: [ProposalEvidence]
+    public var isCleanlyApplied: Bool { WriteVerification.of(state: state, evidence: evidence) == .verified }
     /// Diff lines shown on the queue card.
     public let diff: [ProposalDiffLine]
     /// Extra context lines shown only in the detail sheet.

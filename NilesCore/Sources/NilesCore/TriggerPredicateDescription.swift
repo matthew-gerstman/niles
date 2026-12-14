@@ -34,7 +34,7 @@ public enum TriggerPredicateDescription {
     /// operator, in event order.
     static func clauses(for events: [TriggerEventSpec]) -> [String] {
         events.compactMap { event in
-            guard case .characteristic(_, let characteristic, let value?, let op?) = event,
+            guard case .characteristic(_, let characteristic, let value?, let op?, _, _) = event,
                 op != .equal
             else { return nil }
             return "\(characteristic) \(op.rawValue) \(value.rendered)"

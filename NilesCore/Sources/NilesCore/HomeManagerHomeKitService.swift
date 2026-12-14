@@ -35,20 +35,12 @@ public actor HomeManagerHomeKitService: HomeKitService {
     /// breaker's persisted state rides the same file.
     let webhookStore: WebhookConfigStore
 
-    /// The Niles-local alias table (spec art_nM0AhJg8, W5). Aliases are
-    /// never HomeKit state: writes apply here, and every snapshot re-injects
-    /// the table so readers see one consistent view. File-backed by default;
-    /// tests pass a temp-directory store or an in-memory seed.
-    let aliasStore: DeviceAliasStore
-
     public init(
         loadTimeout: Duration = .seconds(5),
-        webhookStore: WebhookConfigStore = WebhookConfigStore(),
-        aliasStore: DeviceAliasStore = DeviceAliasStore()
+        webhookStore: WebhookConfigStore = WebhookConfigStore()
     ) {
         self.loadTimeout = loadTimeout
         self.webhookStore = webhookStore
-        self.aliasStore = aliasStore
     }
 
     public func webhookConfigurations() async -> [WebhookConfiguration] {
@@ -60,12 +52,12 @@ public actor HomeManagerHomeKitService: HomeKitService {
     /// store; attachment repeats harmlessly as homes change. The app layer
     /// calls this once at composition; the poll diff covers everything
     /// this misses.
-    public func startEventCapture(into store: HomeEventStore) {
+    public func startEventCapture(into store: HomeEventStore, subscribe: Bool = false) {
         if let observer, observerEventStore === store {
             observer.attach(to: manager)
             return
         }
-        let observer = HomeManagerEventObserver(store: store)
+        let observer = HomeManagerEventObserver(store: store, subscribe: subscribe)
         observer.attach(to: manager)
         self.observer = observer
         observerEventStore = store
@@ -73,22 +65,38 @@ public actor HomeManagerHomeKitService: HomeKitService {
     private var observer: HomeManagerEventObserver?
     private var observerEventStore: HomeEventStore?
 
-    public func snapshot() async throws -> HomeGraph {
+    public func configuration() async throws -> HomeGraph {
         try await waitForInitialLoad()
-        var graph = HomeGraph(
+        return HomeGraph(
             homes: manager.homes.map(Self.home(from:)),
             authorizationStatus: Self.authorizationStatusDescription(manager.authorizationStatus)
         )
-        // Read depth: every characteristic's current value, read on demand
-        // per snapshot (spec group 3 — an agent that cannot see state
-        // cannot write safely). A failed read renders as nil, never as an
-        // error: an unreachable accessory keeps its shape in the graph;
-        // only its value is unknown.
+    }
+
+    public func snapshot() async throws -> HomeGraph {
+        var graph = try await configuration()
         let rendered = await Self.readCharacteristicValues(in: manager.homes)
         Self.applyingValues(rendered, to: &graph)
-        // The Niles-local alias layer rides every snapshot (W5).
-        graph.aliases = await aliasStore.all()
         return graph
+    }
+
+    public func snapshot(accessoryIDs: Set<String>) async throws -> HomeGraph {
+        var graph = try await configuration()
+        let values = await Self.readCharacteristicValues(in: manager.homes, accessoryIDs: accessoryIDs)
+        Self.applyingValues(values, to: &graph)
+        return graph
+    }
+
+    public func homeLabel() -> String {
+        manager.homes.count == 1 ? manager.homes[0].name : "\(manager.homes.count) homes"
+    }
+
+    public func availability() -> String {
+        let status = manager.authorizationStatus
+        if status.contains(.restricted) { return "restricted" }
+        if !status.contains(.determined) { return "loading" }
+        if !status.contains(.authorized) { return "denied" }
+        return manager.homes.isEmpty ? "empty" : "ready"
     }
 
     /// `HMHomeManager` loads its home database asynchronously with no
@@ -110,25 +118,31 @@ public actor HomeManagerHomeKitService: HomeKitService {
     // MARK: - HomeKit object graph -> HomeGraph
 
     private static func home(from home: HMHome) -> Home {
-        // A room belongs to at most one zone; build the room -> zone index
-        // once per home so room serialization carries zone membership.
-        let zoneByRoom = Dictionary(
-            home.zones.flatMap { zone in zone.rooms.map { ($0.uniqueIdentifier, zone) } },
-            uniquingKeysWith: { first, _ in first }
-        )
+        // Automations may own action sets absent from HMHome.actionSets.
+        // Keep these inspectable without offering them as editable scenes.
+        var scenes = home.actionSets.map(Self.scene(from:))
+        var known = Set(scenes.map(\.id))
+        for trigger in home.triggers {
+            for set in trigger.actionSets where known.insert(set.uniqueIdentifier.uuidString).inserted {
+                var linked = Self.scene(from: set)
+                linked.automationOwned = true
+                if linked.name.isEmpty { linked.name = "Actions for \(trigger.name)" }
+                scenes.append(linked)
+            }
+        }
         return Home(
             id: home.uniqueIdentifier.uuidString,
             name: home.name,
             homeHubState: Self.hubStateDescription(home.homeHubState),
-            rooms: home.rooms.map { Self.room(from: $0, zoneByRoom: zoneByRoom) },
+            rooms: (home.rooms + [home.roomForEntireHome()].filter { room in !room.accessories.isEmpty && !home.rooms.contains { $0.uniqueIdentifier == room.uniqueIdentifier } }).map(Self.room(from:)),
             zones: home.zones.map(Self.zone(from:)),
-            scenes: home.actionSets.map(Self.scene(from:)),
+            scenes: scenes,
             serviceGroups: home.serviceGroups.map(Self.serviceGroup(from:)),
             triggers: home.triggers.map(Self.trigger(from:))
         )
     }
 
-    private static func room(from room: HMRoom, zoneByRoom: [UUID: HMZone]) -> Room {
+    private static func room(from room: HMRoom) -> Room {
         Room(
             id: room.uniqueIdentifier.uuidString,
             name: room.name,
@@ -162,6 +176,7 @@ public actor HomeManagerHomeKitService: HomeKitService {
             name: service.name,
             serviceType: service.serviceType,
             serviceIndex: Self.labelIndex(of: service),
+            associatedServiceType: service.associatedServiceType,
             characteristics: service.characteristics.map(Self.characteristicRef(from:))
         )
     }
@@ -189,18 +204,23 @@ public actor HomeManagerHomeKitService: HomeKitService {
             id: characteristic.uniqueIdentifier.uuidString,
             type: characteristic.characteristicType,
             name: characteristic.localizedDescription,
-            metadata: Self.characteristicMetadata(from: characteristic.metadata)
+            metadata: Self.characteristicMetadata(from: characteristic.metadata),
+            writable: characteristic.properties.contains(HMCharacteristicPropertyWritable)
         )
     }
 
     private static func scene(from actionSet: HMActionSet) -> Scene {
-        Scene(
+        var scene = Scene(
             id: actionSet.uniqueIdentifier.uuidString,
             name: actionSet.name,
             type: actionSet.actionSetType.isEmpty ? nil : actionSet.actionSetType,
             lastExecutionDate: actionSet.lastExecutionDate,
             actions: actionSet.actions.compactMap(Self.sceneAction(from:))
         )
+        if scene.actions.count != actionSet.actions.count || scene.actions.contains(where: {
+            $0.accessoryId == nil || $0.serviceId == nil
+        }) { scene.incomplete = true }
+        return scene
     }
 
     /// `HMCharacteristicWriteAction` is generic over its target value, and
@@ -214,7 +234,9 @@ public actor HomeManagerHomeKitService: HomeKitService {
     /// type is spelled fully qualified — the file's private alias can't
     /// appear in an internal signature.
     static func sceneAction(from action: HMAction) -> HomeGraph.SceneAction? {
-        guard let characteristic = action.value(forKey: "characteristic") as? HMCharacteristic else {
+        guard action.responds(to: NSSelectorFromString("characteristic")),
+              action.responds(to: NSSelectorFromString("targetValue")),
+              let characteristic = action.value(forKey: "characteristic") as? HMCharacteristic else {
             return nil
         }
         let value = action.value(forKey: "targetValue")
@@ -345,21 +367,34 @@ public actor HomeManagerHomeKitService: HomeKitService {
 
     /// One on-demand characteristic read. Nil on failure (unreachable
     /// accessory, read not permitted) — the value is unknown, not an error.
-    private static func readCharacteristicValue(of target: CharacteristicReadTarget) async -> Any? {
-        await withCheckedContinuation { continuation in
-            target.characteristic.readValue { error in
-                continuation.resume(returning: error == nil ? target.characteristic.value : nil)
-            }
+    private static func readCharacteristicValue(of target: CharacteristicReadTarget) async -> String? {
+        // A callback may arrive after the deadline. Finishing the stream is
+        // idempotent, and the late value cannot masquerade as a fresh read.
+        let (values, continuation) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let timeout = Task {
+            do { try await Task.sleep(for: .seconds(6)) } catch { return }
+            continuation.finish()
         }
+        defer { timeout.cancel() }
+        target.characteristic.readValue { error in
+            if error == nil, let value = Self.valueDescription(from: target.characteristic.value) {
+                continuation.yield(value)
+            }
+            continuation.finish()
+        }
+        for await value in values { return value }
+        return nil
     }
 
     /// Reads every characteristic in the live homes concurrently and returns
     /// the successfully-read values, rendered, keyed by characteristic id.
-    static func readCharacteristicValues(in homes: [HMHome]) async -> [String: String] {
+    static func readCharacteristicValues(in homes: [HMHome], accessoryIDs: Set<String>? = nil) async -> [String: String] {
         let targets = homes
             .flatMap(\.accessories)
+            .filter { accessoryIDs?.contains($0.uniqueIdentifier.uuidString) ?? true }
             .flatMap(\.services)
             .flatMap(\.characteristics)
+            .filter { $0.properties.contains(HMCharacteristicPropertyReadable) }
             .map(CharacteristicReadTarget.init)
         let read = await withTaskGroup(of: (String, String?).self) { group in
             for target in targets {
@@ -367,7 +402,7 @@ public actor HomeManagerHomeKitService: HomeKitService {
                     let value = await Self.readCharacteristicValue(of: target)
                     return (
                         target.characteristic.uniqueIdentifier.uuidString,
-                        Self.valueDescription(from: value)
+                        value
                     )
                 }
             }

@@ -189,22 +189,10 @@ public struct SceneActionKey: Codable, Hashable, Sendable {
         characteristic: String
     ) -> HomeGraph.AccessoryService? {
         guard let accessory else { return nil }
-        if let serviceIndex {
-            return accessory.services.first { $0.serviceIndex == serviceIndex }
-        }
-        if let wanted = service {
-            return accessory.services.first {
-                $0.id.caseInsensitiveCompare(wanted) == .orderedSame
-                    || $0.name.caseInsensitiveCompare(wanted) == .orderedSame
-                    || $0.serviceType.map { $0.caseInsensitiveCompare(wanted) == .orderedSame } == true
-            }
-        }
-        return accessory.services.first { candidate in
-            candidate.characteristics.contains {
-                $0.type.caseInsensitiveCompare(characteristic) == .orderedSame
-                    || $0.name.map { $0.caseInsensitiveCompare(characteristic) == .orderedSame } == true
-            }
-        }
+        let exact = service.flatMap { id in accessory.services.first { $0.id == id } }
+        if let exact { return exact }
+        let selected = accessory.selectedService(characteristic, service: service, index: serviceIndex)
+        return accessory.services.first { $0.id == selected?.id }
     }
 
     /// The characteristic's canonical spelling: the graph's type UUID for the
@@ -224,8 +212,7 @@ public struct SceneActionKey: Codable, Hashable, Sendable {
             candidates = []
         }
         let match = candidates.first {
-            $0.type.caseInsensitiveCompare(spelling) == .orderedSame
-                || $0.name.map { $0.caseInsensitiveCompare(spelling) == .orderedSame } == true
+            ServiceSelectorRule.matches(type: $0.type, name: $0.name, wanted: spelling)
         }
         return match?.type ?? spelling
     }
@@ -465,10 +452,12 @@ public enum TriggerEventSpec: Sendable, Equatable, Hashable {
     /// fires on any change of the characteristic — which has no operand, so
     /// `op` must be nil too. `op` nil means exact-match (`==`) on `value`,
     /// the pre-W1 behavior every existing proposal round-trips unchanged.
-    case characteristic(accessoryId: String, characteristic: String, value: HomeKitValue?, op: TriggerOperator? = nil)
+    case characteristic(accessoryId: String, characteristic: String, value: HomeKitValue?, op: TriggerOperator? = nil,
+                        service: String? = nil, serviceIndex: Int? = nil)
     /// Presence evaluated by HomeKit itself (`HMPresenceEvent`): someone is
     /// at home, or everyone is away. Never asks the app for location access.
     case presence(atHome: Bool)
+    case transition(PresenceChange)
     /// Fires at a significant time (sunrise/sunset), optionally offset in
     /// minutes (negative = before). Maps to `HMSignificantTimeEvent` — the
     /// HomeKit mechanism for "30 minutes after sunset". Main events only.
@@ -492,6 +481,7 @@ public enum TriggerEventSpec: Sendable, Equatable, Hashable {
     public var presenceAtHome: Bool? {
         switch self {
         case .characteristic: nil
+        case .transition(let change): change.arrives
         case .presence(let atHome): atHome
         case .significantTime: nil
         case .duration: nil
@@ -526,10 +516,10 @@ public enum TriggerEventSpec: Sendable, Equatable, Hashable {
 // labeled payloads keyed by their labels, unlabeled ones by `_0, _1, …`.
 extension TriggerEventSpec: Codable {
     private enum CodingKeys: String, CodingKey {
-        case characteristic, presence, significantTime, duration, programmableSwitch
+        case characteristic, presence, transition, significantTime, duration, programmableSwitch
     }
     private enum CharacteristicKeys: String, CodingKey {
-        case accessoryId, characteristic, value, op
+        case accessoryId, characteristic, value, op, service, serviceIndex
     }
     private enum PresenceKeys: String, CodingKey { case atHome }
     private enum SignificantTimeKeys: String, CodingKey {
@@ -542,12 +532,16 @@ extension TriggerEventSpec: Codable {
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         switch self {
-        case .characteristic(let accessoryId, let characteristic, let value, let op):
+        case .characteristic(let accessoryId, let characteristic, let value, let op, let service, let index):
             var nested = container.nestedContainer(keyedBy: CharacteristicKeys.self, forKey: .characteristic)
             try nested.encode(accessoryId, forKey: .accessoryId)
             try nested.encode(characteristic, forKey: .characteristic)
             try nested.encode(value, forKey: .value)
             try nested.encodeIfPresent(op, forKey: .op)
+            try nested.encodeIfPresent(service, forKey: .service)
+            try nested.encodeIfPresent(index, forKey: .serviceIndex)
+        case .transition(let change):
+            try container.encode(change, forKey: .transition)
         case .presence(let atHome):
             // Single labeled payload: the synthesized form encodes the
             // value directly under the case name (the `{"unknown": "kind"}`
@@ -575,12 +569,18 @@ extension TriggerEventSpec: Codable {
                 accessoryId: try nested.decode(String.self, forKey: .accessoryId),
                 characteristic: try nested.decode(String.self, forKey: .characteristic),
                 value: try nested.decodeIfPresent(HomeKitValue.self, forKey: .value),
-                op: try nested.decodeIfPresent(TriggerOperator.self, forKey: .op)
+                op: try nested.decodeIfPresent(TriggerOperator.self, forKey: .op),
+                service: try nested.decodeIfPresent(String.self, forKey: .service),
+                serviceIndex: try nested.decodeIfPresent(Int.self, forKey: .serviceIndex)
             )
             return
         }
         // Single labeled payloads: the direct form first (pre-W1 data),
         // the nested labeled form second (defensive).
+        if container.contains(.transition) {
+            self = .transition(try container.decode(PresenceChange.self, forKey: .transition))
+            return
+        }
         if let atHome = try? container.decode(Bool.self, forKey: .presence) {
             self = .presence(atHome: atHome)
             return
@@ -632,6 +632,15 @@ extension TriggerEventSpec: Codable {
 /// DISABLED trigger, and arming one is its own `setTriggerEnabled` operation
 /// — a separate proposal the human approves separately.
 public enum HomeKitOperation: Codable, Sendable, Equatable, Hashable {
+    /// Saved scene actions describe future behavior. Only top-level operations
+    /// that issue a device command are excluded from configuration reviews.
+    var controlsDevice: Bool {
+        switch self {
+        case .writeCharacteristic, .executeActionSet, .identifyAccessory, .unblockAccessory: true
+        default: false
+        }
+    }
+
     case addRoom(homeId: String, name: String)
     case renameRoom(homeId: String, roomId: String, to: String)
     case removeRoom(homeId: String, roomId: String)
@@ -654,6 +663,7 @@ public enum HomeKitOperation: Codable, Sendable, Equatable, Hashable {
     /// W2 tool. The target travels as a `ServiceRefSpec` (selector
     /// convention); resolution pins it to the service id before the write
     /// runs, and the revert swaps the names back.
+    case setDisplayType(homeId: String, accessoryId: String, serviceId: String, type: String?)
     case renameService(homeId: String, target: ServiceRefSpec, to: String)
     case addTimerTrigger(
         homeId: String, name: String, fireDate: Date, recurrence: [String: Int], sceneId: String?
@@ -677,6 +687,7 @@ public enum HomeKitOperation: Codable, Sendable, Equatable, Hashable {
         homeId: String, triggerId: String, events: [TriggerEventSpec], endEvents: [TriggerEventSpec]?,
         recurrences: [[String: Int]]?, executeOnce: Bool?, sceneId: String?
     )
+    case renameTrigger(homeId: String, triggerId: String, to: String)
     case removeTrigger(homeId: String, triggerId: String)
     case renameAccessory(homeId: String, accessoryId: String, to: String)
     case identifyAccessory(homeId: String, accessoryId: String)
@@ -695,15 +706,6 @@ public enum HomeKitOperation: Codable, Sendable, Equatable, Hashable {
     case configureWebhook(WebhookConfiguration)
     /// Delete one webhook configuration (and, at the app layer, its token).
     case removeWebhook(webhookId: String)
-
-    /// Set (or re-set) a user-defined alias on one accessory service —
-    /// Niles-local metadata for the LLM device map, never HomeKit state.
-    /// `perform` upserts per (accessoryId, serviceId): the same target
-    /// keeps its alias id, so undo restores the prior text in place.
-    /// Executors return the alias id.
-    case setAlias(accessoryId: String, serviceId: String?, alias: String)
-    /// Remove one user-defined alias by id — the inverse of `setAlias`.
-    case removeAlias(aliasId: String)
 }
 
 /// Read access plus the mutation vocabulary proposals execute.
@@ -765,14 +767,14 @@ extension HomeGraph.Accessory {
     public func characteristic(_ name: String, service: String?) -> HomeGraph.CharacteristicRef? {
         let services = service.map { wanted in
             self.services.filter {
-                $0.name.caseInsensitiveCompare(wanted) == .orderedSame
+                $0.id.caseInsensitiveCompare(wanted) == .orderedSame
+                    || $0.name.caseInsensitiveCompare(wanted) == .orderedSame
                     || $0.serviceType.map { $0.caseInsensitiveCompare(wanted) == .orderedSame } == true
             }
         } ?? self.services
         for candidate in services {
             if let ref = candidate.characteristics.first(where: {
-                $0.type.caseInsensitiveCompare(name) == .orderedSame
-                    || $0.name.map { $0.caseInsensitiveCompare(name) == .orderedSame } == true
+                ServiceSelectorRule.matches(type: $0.type, name: $0.name, wanted: name)
             }) {
                 return ref
             }
@@ -810,6 +812,7 @@ struct CanonicalTriggerEvent: Equatable, Hashable, Sendable {
     /// recorded it (live presence refs lose the direction; nil = unknown).
     var atHome: Bool?
     var accessoryId: String?
+    var serviceID: String?
     var characteristicType: String?
     var valueDescription: String?
     /// The comparison operator, exactly as staged (`nil` = exact match) —
@@ -818,10 +821,11 @@ struct CanonicalTriggerEvent: Equatable, Hashable, Sendable {
     var `op`: TriggerOperator?
 
     init(
-        isPresence: Bool, atHome: Bool?, accessoryId: String?,
+        isPresence: Bool, atHome: Bool?, accessoryId: String?, serviceID: String? = nil,
         characteristicType: String?, valueDescription: String?,
         op: TriggerOperator? = nil
     ) {
+        self.serviceID = serviceID
         self.isPresence = isPresence
         self.atHome = atHome
         self.accessoryId = accessoryId
@@ -842,6 +846,7 @@ struct CanonicalTriggerEvent: Equatable, Hashable, Sendable {
             isPresence: isPresence,
             atHome: atHome,
             accessoryId: accessoryId?.lowercased(),
+            serviceID: serviceID,
             characteristicType: characteristicType?.lowercased(),
             op: op
         )
@@ -869,7 +874,7 @@ struct CanonicalTriggerEvent: Equatable, Hashable, Sendable {
     }
 
     static func == (lhs: CanonicalTriggerEvent, rhs: CanonicalTriggerEvent) -> Bool {
-        lhs.isPresence == rhs.isPresence
+        lhs.isPresence == rhs.isPresence && lhs.serviceID == rhs.serviceID
             && lhs.atHome == rhs.atHome
             && lhs.accessoryId?.lowercased() == rhs.accessoryId?.lowercased()
             && lhs.characteristicType?.lowercased() == rhs.characteristicType?.lowercased()
@@ -878,6 +883,7 @@ struct CanonicalTriggerEvent: Equatable, Hashable, Sendable {
     }
 
     func hash(into hasher: inout Hasher) {
+        hasher.combine(serviceID)
         hasher.combine(isPresence)
         hasher.combine(atHome)
         hasher.combine(accessoryId?.lowercased())
@@ -893,6 +899,7 @@ struct CanonicalTriggerEventSubject: Hashable, Sendable {
     var isPresence: Bool
     var atHome: Bool?
     var accessoryId: String?
+    var serviceID: String?
     var characteristicType: String?
     var op: TriggerOperator?
 }
@@ -902,22 +909,24 @@ extension TriggerEventSpec {
     /// resolved to the graph's canonical type via the shared name-or-UUID rule.
     func canonicalKey(in home: HomeGraph.Home) -> CanonicalTriggerEvent {
         switch self {
-        case .characteristic(let accessoryId, let characteristic, let value, let op):
+        case .characteristic(let accessoryId, let characteristic, let value, let op, let service, let index):
             // The accessory spelling resolves the same way a scene action's
             // does — id or unique name — so a restated event keys on the
             // accessory the graph knows, not on how it was written down.
             let accessory = home.accessory(spelled: accessoryId)
-            let canonicalType = accessory?.characteristic(characteristic, service: nil)?.type
+            let serviceID = accessory?.selectedService(characteristic, service: service, index: index)?.id
+            let canonicalType = accessory?.characteristic(characteristic, service: serviceID)?.type
             return CanonicalTriggerEvent(
                 isPresence: false,
                 atHome: nil,
-                accessoryId: accessory?.id ?? accessoryId,
+                accessoryId: accessory?.id ?? accessoryId, serviceID: serviceID,
                 characteristicType: canonicalType ?? characteristic,
                 valueDescription: value?.rendered,
                 // Equality is omission — the one identity for `==`, matching
                 // the read side's canonicalization.
                 op: op == .equal ? nil : op
             )
+        case .transition(let change): return change.key
         case .presence(let atHome):
             return CanonicalTriggerEvent(
                 isPresence: true, atHome: atHome,
@@ -935,15 +944,12 @@ extension TriggerEventSpec {
                 accessoryId: nil, characteristicType: Self.durationKind,
                 valueDescription: String(describing: seconds)
             )
-        case .programmableSwitch(let accessoryId, _, _, let press):
-            // The selector spelling does not ride the identity — the graph's
-            // EventRef carries the resolved service index instead, and the
-            // identity is accessory + press kind. Two spellings of the same
-            // gang produce the same key, matching the canonicalization rule
-            // the characteristic events run.
+        case .programmableSwitch(let accessoryId, let service, let index, let press):
+            let accessory = home.accessory(spelled: accessoryId)
             return CanonicalTriggerEvent(
                 isPresence: false, atHome: nil,
-                accessoryId: accessoryId,
+                accessoryId: accessory?.id ?? accessoryId,
+                serviceID: accessory?.selectedService(Self.programmableSwitchEventType, service: service, index: index)?.id,
                 characteristicType: Self.programmableSwitchKind,
                 valueDescription: Self.programmableSwitchValue(press)
             )
@@ -1000,6 +1006,7 @@ extension HomeGraph.EventRef {
     /// UUID (live data); canonicalize it through the same lookup so both
     /// sides of a diff compare equal.
     func canonicalKey(in home: HomeGraph.Home) -> CanonicalTriggerEvent {
+        if let presenceChange { return presenceChange.key }
         if type.lowercased().contains("presence") {
             return CanonicalTriggerEvent(
                 isPresence: true,
@@ -1031,17 +1038,20 @@ extension HomeGraph.EventRef {
             return CanonicalTriggerEvent(
                 isPresence: false, atHome: nil,
                 accessoryId: home.accessory(spelled: accessoryId)?.id ?? accessoryId,
+                serviceID: serviceId ?? home.accessory(spelled: accessoryId)?.selectedService(
+                    TriggerEventSpec.programmableSwitchEventType, service: nil, index: serviceIndex)?.id,
                 characteristicType: TriggerEventSpec.programmableSwitchKind,
                 valueDescription: valueDescription
             )
         }
         let accessory = home.accessory(spelled: accessoryId)
-        let canonicalType = accessory.flatMap { accessory in
-            characteristicType.flatMap { accessory.characteristic($0, service: nil)?.type }
+        let serviceID = serviceId ?? characteristicType.flatMap {
+            accessory?.selectedService($0, service: nil, index: serviceIndex)?.id
         }
+        let canonicalType = characteristicType.flatMap { accessory?.characteristic($0, service: serviceID)?.type }
         return CanonicalTriggerEvent(
             isPresence: false, atHome: nil,
-            accessoryId: accessory?.id ?? accessoryId,
+            accessoryId: accessory?.id ?? accessoryId, serviceID: serviceID,
             characteristicType: canonicalType ?? characteristicType,
             valueDescription: valueDescription,
             op: op.flatMap(TriggerOperator.init(rawValue:)) == .equal ? nil : op.flatMap(TriggerOperator.init(rawValue:))

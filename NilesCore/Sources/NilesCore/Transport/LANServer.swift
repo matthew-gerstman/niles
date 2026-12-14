@@ -96,6 +96,7 @@ public enum ServeScope: Sendable, Equatable {
 /// Thrown when the server cannot be constructed (e.g. an invalid port).
 public enum LANServerError: Error, Equatable {
     case invalidPort(UInt16)
+    case startup(String)
 }
 
 /// Accepts LAN connections and serves them through the MCP gateway.
@@ -211,7 +212,22 @@ public actor LANServer {
 
         listener.start(queue: DispatchQueue(label: "com.gerstman.niles.listener"))
         self.listener = listener
-        state = .running(port: port)
+        // NWListener.start returns before the bind completes.
+        state = .idle
+        let deadline = ContinuousClock.now + .seconds(5)
+        do {
+            while state != .running(port: port) {
+                if case .failed(let reason) = state { throw LANServerError.startup(reason) }
+                guard self.listener === listener, ContinuousClock.now < deadline else {
+                    throw LANServerError.startup("Listener did not become ready")
+                }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+        } catch {
+            listener.cancel()
+            self.listener = nil
+            throw error
+        }
     }
 
     /// The sessions currently connected through the gateway, for the app UI.

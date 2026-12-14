@@ -7,7 +7,9 @@ import NilesCore
 /// `NilesApp` as its state.
 @MainActor
 enum AppEnvironment {
-    static let shared: LiveNilesStore = {
+    static let shared = makeStore()
+
+    private static func makeStore() -> LiveNilesStore {
         let homeKit = makeHomeKitService()
         let coordinator = ServerCoordinator(
             homeKitService: homeKit,
@@ -39,7 +41,7 @@ enum AppEnvironment {
             events: events,
             webhooks: dispatcher
         )
-    }()
+    }
 
     private static let events = HomeEventStore()
     /// Delivery-token storage: the Keychain on device; memory in the

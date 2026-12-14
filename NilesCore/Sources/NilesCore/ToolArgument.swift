@@ -6,7 +6,7 @@ import MCP
 /// representation (cleanup W1, audit §1.3). The write registry decodes
 /// MCP `Value` into this once at its entry point; the app layer builds
 /// these directly.
-public enum ToolArgument: Hashable, Sendable {
+public enum ToolArgument: Codable, Hashable, Sendable {
     case null
     case bool(Bool)
     case int(Int)

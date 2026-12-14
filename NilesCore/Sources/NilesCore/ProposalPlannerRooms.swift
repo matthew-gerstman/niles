@@ -26,6 +26,9 @@ extension ProposalPlanner {
     static func renameRoom(roomId: String, name: String, graph: HomeGraph) throws -> Plan {
         let (home, room) = try self.room(id: roomId, in: graph)
         let trimmed = try requiredHomeKitName(name, kind: "room", subject: "Room “\(room.name)”")
+        if home.rooms.contains(where: { $0.id != roomId && $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            throw PlannerError.duplicateName(kind: "room", name: trimmed, home: home.name)
+        }
         if room.name == trimmed {
             throw PlannerError.noChange("room “\(room.name)” is already named “\(trimmed)”.")
         }

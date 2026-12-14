@@ -1,146 +1,55 @@
 ---
 name: niles
-description: Connect to and use Niles, an iPhone app that runs a Model Context Protocol (MCP) server for an Apple Home on the local network. Covers service discovery, one-time device-flow pairing, MCP session setup, the search-first read model, and the staged-write approval model. Use when an agent needs to read or change HomeKit configuration — scenes, rooms, zones, service groups, triggers, accessories, or characteristic values — through Niles.
+description: Read and configure Apple Home on this Mac with the Niles CLI. Find devices, edit scenes, create native automations and request changes for human review.
 ---
 
-# Niles — control an Apple Home over MCP
+# Niles for Mac
 
-Niles lets you read an Apple Home and **propose** changes to it.
+Niles configures Apple Home. You can save scene actions and automation rules. For immediate device control or running a scene, direct the user to Apple Home.
 
-- **Reading** happens right away.
-- **Changing** never happens right away. Every change becomes a *proposal*. A person approves or denies it in the Niles app. If nobody answers in 24 hours, nothing happens.
-- You cannot approve your own proposals. Do not try.
+Use the signed command bundled with this skill. Set SKILL to the absolute path of this file, preserving spaces. From its directory, the command is three levels up under Helpers.
 
-## Step 1 — Connect
-
-Pick the address for where you are running:
-
-| You are running on… | Address | Token? |
-|---|---|---|
-| The Mac where Niles is open | `http://127.0.0.1:8902/mcp` | No |
-| Another device, talking to the iPhone | `http://<iphone-ip>:<port>/mcp` | Yes — see "Pairing with the iPhone" |
-
-Most agents use the Mac address. If you are on the Mac, use it.
-
-Start a session with three requests. Copy them exactly.
-
-**1. Initialize.** Save the `Mcp-Session-Id` header from the response.
-
-```bash
-curl -s -D - http://127.0.0.1:8902/mcp \
-  -H 'Content-Type: application/json' \
-  -H 'Accept: application/json, text/event-stream' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"my-agent","version":"1.0"}}}'
+```sh
+NILES="$(dirname "$SKILL")/../../../Helpers/niles"
+"$NILES" status
+"$NILES" tools
 ```
 
-**2. Confirm.** Send this once, with the session id.
+A normal command opens Niles if needed. No pairing, installations or server settings. If access is denied, ask the user to grant Home access. Wait for ready before working. If another copy is running, ask the user to quit that copy.
 
-```bash
-curl -s http://127.0.0.1:8902/mcp \
-  -H 'Content-Type: application/json' \
-  -H 'Accept: application/json, text/event-stream' \
-  -H 'Mcp-Session-Id: <SESSION_ID>' \
-  -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+## Read first
+
+- `"$NILES" show` lists homes and summaries. `"$NILES" search "Desk"` finds named items. Clarify ambiguous matches with the user. Never invent IDs.
+- `"$NILES" show accessory "$ID"` reads a device. Other kinds include home, room, zone, scene, group and trigger. Use `map` for a compact inventory. Check every entry in a room's `zones` array. A room can belong to multiple zones. Groups contain service IDs, which can differ from accessory IDs.
+- `events` reports characteristic changes and reachability observed by Niles while open. Gaps are unobserved time. For a scene, check `lastExecutionDate` in its details when available. It gives only the most recent execution.
+- `"$NILES" schema TOOL` gives exact arguments. `"$NILES" call TOOL '{"key":"value"}'` calls any tool. Use a single dash in place of JSON to read stdin. Follow nextCursor by passing cursor with the original arguments. The overview lists scenes, groups, zones and automations on the first page. Later pages continue the rooms. Never replace a list using incomplete results.
+
+## Request a change
+
+Use the correct ID from search. For example, after the user asks to rename a room, substitute that room's ID below.
+
+```sh
+"$NILES" preview rename '{"entityId":"ROOM_ID","newName":"Office"}'
+"$NILES" propose rename '{"entityId":"ROOM_ID","newName":"Office"}'
 ```
 
-**3. Call tools.** Every tool call looks like this. Change `name` and `arguments`.
+Preview is read-only. Propose returns `id` and `state`. Tell the user what needs review in the Niles menu bar. You cannot approve. Never submit a duplicate after a timeout. Use `"$NILES" wait "$ID" 30` or `"$NILES" request "$ID"`. A wait timeout returns the current state.
 
-```bash
-curl -s http://127.0.0.1:8902/mcp \
-  -H 'Content-Type: application/json' \
-  -H 'Accept: application/json, text/event-stream' \
-  -H 'Mcp-Session-Id: <SESSION_ID>' \
-  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search","arguments":{"query":"kitchen"}}}'
-```
+- staged or approved means waiting or in progress. Denied and expired apply nothing. Failed may mean some steps ran. Check each evidence entry.
+- Only report success for executed changes with verified evidence. With write_unconfirmed, check the request again without repeating the write.
+- `"$NILES" cancel "$ID"` withdraws a pending request by ID. Cancellation returns `denied` with `cancellationReason` and applies nothing. Only withdraw requests the user has asked to cancel or ones you submitted in error.
+- `"$NILES" undo "$ID"` requests review of a safe inverse if available.
+- Use create, update, rename, delete and the task-specific tools listed by tools. Delete only on explicit request. Preserve all existing actions, members or events when replacing lists. Refuse to rewrite unreadable automations.
+- For a device with multiple channels, match the reviewLabel in map and pass the exact service ID as `service` in scene actions and events. If the label does not identify the physical channel, ask the user. A channel marked `writable:false` can be an event source but cannot be used as a scene action.
+- Use stage_batch with an operations array of {tool, arguments} for related changes (up to 100). Submit one review for the entire set. Enabling an automation always needs a separate set_trigger_state request. Apple Home runs saved rules after Niles quits. Never install a background task to implement an automation.
 
-Responses may start with `event: message` and `data: {...}`. The JSON you want is after `data:`.
+## Native automations and recovery
 
-## Step 2 — Find things
-
-Never make up an id. Always get ids from these two tools.
-
-| Tool | Use it to | Example arguments |
-|---|---|---|
-| `search` | Find something by name | `{"query": "lamp"}` |
-| `get_details` | See the whole home (no arguments) or one thing in full | `{}` or `{"kind": "scene", "id": "<id>"}` |
-
-`kind` is one of: `home`, `room`, `zone`, `scene`, `group`, `trigger`, `accessory`.
-
-If `search` returns more than one match, **ask the person which one they mean.** Do not pick the first one.
-
-## Step 3 — Propose a change
-
-| Tool | What it proposes |
-|---|---|
-| `create` | A new room, zone, scene, group, or automation |
-| `update` | Change the contents of a scene, group, zone, or automation |
-| `rename` | A new name |
-| `delete` | Removing something (only when the person asked for it) |
-| `execute_scene` | Run a scene |
-| `write_characteristic` | Set one device value (turn a light on, set brightness) |
-| `set_trigger_state` | Turn an automation on or off |
-| `stage_batch` | Several changes as one proposal (up to 20) |
-| `undo` | Reverse an approved change |
-
-Ignore any tool whose description says **DEPRECATED**.
-
-Each of these returns a `proposalId`. **Tell the person the `proposalId` and what it will do.**
-
-## Step 4 — Check the result
-
-Call `get_proposal` with the `proposalId`:
-
-```json
-{"name": "get_proposal", "arguments": {"proposalId": "<id>"}}
-```
-
-The `status` tells you what happened:
-
-| Status | Meaning |
-|---|---|
-| `staged` | Waiting for the person. Nothing has changed yet. |
-| `approved` | Approved, running now. |
-| `executed` | Done. The change is in the home. |
-| `denied` | The person said no. Nothing changed. |
-| `expired` | Nobody answered in 24 hours. Nothing changed. |
-| `failed` | It did not work. Read the error and tell the person. |
-
-Only say a change is done when the status is `executed`.
-
-## Rules you must follow
-
-1. **`update` replaces the whole list.** If a scene has 3 actions and you send 1, the other 2 are deleted. To add one thing: read the object with `get_details`, then send everything it already has **plus** the new thing.
-2. **Automations start turned off.** `create` makes them off. Turning one on is a separate `set_trigger_state` proposal. Only turn it on if the person asked.
-3. **Warn before physical changes.** `execute_scene` and `write_characteristic` change real devices the moment the person approves. Say so: "Approving this turns the lamp off."
-4. **Stop if a trigger is unreadable.** If `get_details` on a trigger shows `"readable": false`, editing it will erase the parts Niles cannot read. Tell the person and do not change it unless they say yes.
-5. **Do not propose the same change twice.** Check `get_proposal` instead.
-6. **Delete only when asked.**
-
-## When something goes wrong
-
-| What you see | What to do |
-|---|---|
-| Connection refused on the Mac | Niles is not running, or serving is turned off. Ask the person to open Niles and turn on "Allow agents on this Mac". |
-| Connection refused on the iPhone | The Niles app is not open on screen. Ask the person to open it. |
-| An error about the session id | Your session ended. Do Step 1 again. |
-| HTTP 401 | Wrong or missing token (iPhone only). Pair again. |
-| An error when proposing | Read the message, fix your arguments, try once more. |
-| `"truncated": true` in a reply | The answer was too big. Ask for one smaller thing with `get_details`. |
-
-## Pairing with the iPhone (only if you are not on the Mac)
-
-The Mac address needs no pairing. Skip this section if you use it.
-
-1. Ask the person to open Niles → Settings and read you the 6-digit code.
-2. Send it:
-
-   ```bash
-   curl -s http://<iphone-ip>:<port>/pairing \
-     -H 'Content-Type: application/json' \
-     -d '{"code": "123456", "name": "my-agent"}'
-   ```
-
-3. Save the token from the reply as a secret. Never print it.
-4. Add `-H 'Authorization: Bearer <TOKEN>'` to every request.
-
-To find the iPhone's address and port, run `dns-sd -B _niles-mcp._tcp` to get its name, then `dns-sd -L "<name>" _niles-mcp._tcp` to get the host and port. The port can change, so look it up every time. The iPhone only answers while Niles is open on its screen.
+- Use `get_details` on the specific automation before an edit. Use `rename` to change its name. To move a timer, pass the existing enabled state and the new fireDate or recurrence to `set_trigger_state`. Use whole minutes for timer fire dates (seconds must be zero). Keep enablement separate from creation.
+- Follow `linkedSceneIds` to inspect what a rule runs. Leave `readOnly` scenes, including automation-owned action sets, in Apple Home. Stop on missing links, incomplete actions or unreadable events.
+- Use `sceneId` for an automation target. For a duration use `endEvents:[{"durationSeconds":300}]`. Inline actions, conditions and time windows are unsupported. Never drop a requested constraint to get a preview.
+- For an event automation, `update` with `appendEvents:true` extends the list. To replace just one event pass `replaceEventId` and one entry in `events`. Without either option, `events` replaces the entire list. Check the existing predicate, service, and scene links. If a part cannot be read or identified, stop.
+- Presence values everyEntry and everyExit accept users homeUsers or currentUser. First arrival (firstEntry) and last departure (lastExit) apply to homeUsers. The Mac never needs to run the automation.
+- Use `get_lock_state` with homeId, accessoryId, and serviceId for a current lock read. Unknown or unavailable is never proof of security. Use `set_display_as` with accessoryId, serviceId, and displayAs light, fan, or default for an eligible outlet or switch.
+- Before a bulk move, save a private local configuration snapshot with `(umask 077 && "$NILES" backup > "$NEW_FILE")` using an unused path. Keep it off shared drives and out of source control. Never paste a household inventory into chat.
+- `"$NILES" restore-rooms < "$NEW_FILE"` previews differences. After the user requests recovery, `"$NILES" restore-rooms --submit < "$NEW_FILE"` sends matching room moves to the review inbox. This cannot restore deleted devices, pairing, other settings, or physical effects. Never automatically retry an interrupted change.

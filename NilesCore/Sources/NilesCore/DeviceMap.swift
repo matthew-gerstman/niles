@@ -1,15 +1,6 @@
 import Foundation
 
-/// The LLM-shaped device map (spec art_nM0AhJg8, W5): the whole home as one
-/// compact read — accessory → services with `displayAs` categories and
-/// channels, room/zone membership, and the user's aliases. What `search`
-/// and `get_details` answer piecemeal, this answers in one call, so an
-/// agent can steer writes without paging through detail views.
-///
-/// Compact by construction: no pagination (the spec's "one call"), no
-/// ids-only dump — every row carries the names an agent needs to aim a
-/// write, and nothing else. Built purely from one graph snapshot; the
-/// snapshot's Niles-local alias layer supplies the aliases.
+/// A compact inventory of rooms, accessories, services and channels for local agents.
 public enum DeviceMapBuilder {
 
     /// The service-type short codes this map labels with a `displayAs`
@@ -18,6 +9,8 @@ public enum DeviceMapBuilder {
     /// corroborated by that capture's service names. Unknown codes render
     /// no category — the raw serviceType still travels — never a guess.
     private static let knownServiceCategories: [String: String] = [
+        "00000040": "fan",
+        "00000047": "outlet",
         "00000043": "light",        // services named like room lights in the capture
         "00000049": "switch",       // services named "Switch" in the capture
         "00000085": "motion-sensor", // services named "Motion Sensor" in the capture
@@ -27,10 +20,7 @@ public enum DeviceMapBuilder {
     /// One row per home, in graph order — `list(.deviceMap)` returns these.
     public static func homes(_ graph: HomeGraph) -> [DeviceMap.Home] {
         graph.homes.map { home in
-            let zonesByRoom = Dictionary(
-                home.zones.flatMap { zone in zone.roomIds.map { ($0, zone.name) } },
-                uniquingKeysWith: { first, _ in first }
-            )
+            let zonesByRoom = home.zonesByRoom
             return DeviceMap.Home(
                 id: home.id,
                 name: home.name,
@@ -39,41 +29,34 @@ public enum DeviceMapBuilder {
                     DeviceMap.Room(
                         id: room.id,
                         name: room.name,
-                        zone: zonesByRoom[room.id],
-                        accessories: room.accessories.map { accessory in
-                            self.accessory(accessory, aliases: graph.aliases)
-                        }
+                        zones: zonesByRoom[room.id] ?? [],
+                        accessories: room.accessories.map(Self.accessory)
                     )
                 }
             )
         }
     }
 
-    private static func accessory(
-        _ accessory: HomeGraph.Accessory, aliases: [DeviceAlias]
-    ) -> DeviceMap.Accessory {
-        let accessoryAliases = aliases
-            .filter { $0.accessoryId == accessory.id }
-            .sorted { $0.createdAt < $1.createdAt }
-        return DeviceMap.Accessory(
+    private static func accessory(_ accessory: HomeGraph.Accessory) -> DeviceMap.Accessory {
+        DeviceMap.Accessory(
             id: accessory.id,
             name: accessory.name,
             displayAs: Self.categoryDescription(accessory.category),
             category: accessory.category,
             reachable: accessory.reachable,
             bridged: accessory.bridged,
-            aliases: accessoryAliases.map(\.alias),
             services: accessory.services.map { service in
                 DeviceMap.Service(
                     id: service.id,
-                    name: service.name,
-                    displayAs: Self.serviceCategory(service.serviceType),
+                    name: service.name, reviewLabel: accessory.reviewLabel(serviceID: service.id),
+                    displayAs: Self.serviceCategory(service.associatedServiceType ?? service.serviceType),
                     serviceType: service.serviceType,
+                    serviceIndex: service.serviceIndex, associatedServiceType: service.associatedServiceType,
                     channels: service.characteristics.map { channel in
                         DeviceMap.Channel(
-                            type: channel.type,
+                            id: channel.id, type: channel.type,
                             name: channel.name,
-                            value: channel.valueDescription
+                            value: channel.valueDescription, writable: channel.writable
                         )
                     }
                 )
@@ -121,15 +104,16 @@ public enum DeviceMap: Sendable, Equatable {
     public struct Room: Codable, Sendable, Equatable {
         public let id: String
         public let name: String
-        /// The zone grouping this room, when it belongs to one — a room is
-        /// in at most one zone.
+        public let zones: [HomeGraph.ZoneReference]
+        /// Older clients read this field only when a single zone is unambiguous.
         public let zone: String?
         public let accessories: [Accessory]
 
-        public init(id: String, name: String, zone: String?, accessories: [Accessory]) {
+        public init(id: String, name: String, zones: [HomeGraph.ZoneReference], accessories: [Accessory]) {
             self.id = id
             self.name = name
-            self.zone = zone
+            self.zones = zones
+            self.zone = zones.count == 1 ? zones[0].name : nil
             self.accessories = accessories
         }
     }
@@ -145,14 +129,11 @@ public enum DeviceMap: Sendable, Equatable {
         public let category: String?
         public let reachable: Bool
         public let bridged: Bool
-        /// The user's aliases for this accessory (W5 staged writes), most
-        /// recent last.
-        public let aliases: [String]
         public let services: [Service]
 
         public init(
             id: String, name: String, displayAs: String?, category: String?,
-            reachable: Bool, bridged: Bool, aliases: [String], services: [Service]
+            reachable: Bool, bridged: Bool, services: [Service]
         ) {
             self.id = id
             self.name = name
@@ -160,7 +141,6 @@ public enum DeviceMap: Sendable, Equatable {
             self.category = category
             self.reachable = reachable
             self.bridged = bridged
-            self.aliases = aliases
             self.services = services
         }
     }
@@ -175,31 +155,42 @@ public enum DeviceMap: Sendable, Equatable {
         public let serviceType: String?
         /// The characteristics this service supports, with current values —
         /// the "channels" an agent writes through.
+        public let reviewLabel: String?
+        public let serviceIndex: Int?
+        public let associatedServiceType: String?
         public let channels: [Channel]
 
         public init(
-            id: String, name: String, displayAs: String?, serviceType: String?, channels: [Channel]
+            id: String, name: String, reviewLabel: String? = nil, displayAs: String?, serviceType: String?, serviceIndex: Int? = nil,
+            associatedServiceType: String? = nil, channels: [Channel]
         ) {
             self.id = id
             self.name = name
             self.displayAs = displayAs
             self.serviceType = serviceType
+            self.reviewLabel = reviewLabel
+            self.serviceIndex = serviceIndex
+            self.associatedServiceType = associatedServiceType
             self.channels = channels
         }
     }
 
     public struct Channel: Codable, Sendable, Equatable {
         /// The characteristic type — what a write names.
+        public let id: String?
         public let type: String
         public let name: String?
         /// Current value as the read side renders it; nil = unknown, never
         /// a literal "nil".
         public let value: String?
+        public let writable: Bool?
 
-        public init(type: String, name: String?, value: String?) {
+        public init(id: String? = nil, type: String, name: String?, value: String?, writable: Bool? = nil) {
+            self.id = id
             self.type = type
             self.name = name
             self.value = value
+            self.writable = writable
         }
     }
 }

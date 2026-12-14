@@ -50,15 +50,60 @@ public actor ProposalStore {
     /// here; tokens never enter plans, proposals, or persistence.
     private let webhookTokens: (any WebhookTokenStoring)?
     private let planWith: PlanFunction
+    private let configurationOnly: Bool
     private let now: @Sendable () -> Date
     private let lifetime: TimeInterval
 
     /// Oldest first; `proposals()` renders newest first, like the mockup queue.
     private var proposals: [Proposal] = []
+    private let updates = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    public nonisolated var changes: AsyncStream<Void> { updates.stream }
+    public var undoableIDs: Set<String> {
+        Set(revertPlans.compactMap { id, plan in
+            configurationOnly && plan.operations.contains(where: \.controlsDevice) ? nil : id
+        })
+    }
+
+    private func checkPolicy(_ operations: [HomeKitOperation]) throws {
+        if configurationOnly && operations.contains(where: \.controlsDevice) {
+            throw ProposalStoreError.invalidArguments("Niles only configures Apple Home. Use Home to control devices or run a scene.")
+        }
+    }
+
+    public private(set) var moveProgress: [String: Int] = [:]
+
+    private func checkpointMove(id: String, completed: Int) -> Bool {
+        moveProgress[id] = completed
+        return persistSnapshot()
+    }
+
+    private var reviewedBatches: [String: [BatchOperation]] = [:]
+    public var resumableIDs: Set<String> {
+        Set(proposals.compactMap { item in
+            guard item.state == .failed, let members = reviewedBatches[item.id],
+                  members.count == item.evidence.count,
+                  item.evidence.contains(where: { $0.verification == .writeFailed }) else { return nil }
+            return item.id
+        })
+    }
+
+    /// Never replay the applied prefix. The suffix is planned against the current graph
+    /// and becomes a new request requiring its own decision.
+    public func reviewRemaining(id: String) async throws -> Proposal {
+        guard resumableIDs.contains(id), let members = reviewedBatches[id],
+              let item = proposals.first(where: { $0.id == id }),
+              let failed = item.evidence.firstIndex(where: { $0.verification == .writeFailed }) else {
+            throw ProposalStoreError.invalidArguments("No changes left to review.")
+        }
+        let request = try await stageBatch(Array(members[failed...]))
+        reviewedBatches[id] = nil
+        persistSnapshot()
+        return request
+    }
     /// The most operations one `stage_batch` call may stage — beyond this
     /// the review card stops being one legible decision, and the error names
     /// the limit instead of staging a card nobody reads.
-    public static let batchLimit = 20
+    public static let batchLimit = 100
     /// The operations behind each staged proposal — the execution detail the
     /// envelope intentionally omits. Cleared once terminal.
     private var operations: [String: [HomeKitOperation]] = [:]
@@ -112,7 +157,7 @@ public actor ProposalStore {
     }
 
     private func endDecision() {
-        if let next = decisionWaiters.first {
+        if !decisionWaiters.isEmpty {
             decisionWaiters.removeFirst().resume()
         } else {
             isDeciding = false
@@ -126,9 +171,10 @@ public actor ProposalStore {
         lifetime: TimeInterval = 24 * 60 * 60,
         persistence: ProposalStoreFile? = nil,
         eventStore: HomeEventStore? = nil,
-        webhookTokens: (any WebhookTokenStoring)? = nil
+        webhookTokens: (any WebhookTokenStoring)? = nil, configurationOnly: Bool = false
     ) {
         self.homeKit = homeKit
+        self.configurationOnly = configurationOnly
         self.planWith = planWith
         self.now = now
         self.lifetime = lifetime
@@ -151,11 +197,39 @@ public actor ProposalStore {
                 state.proposals[index].state = .expired
                 expired.append(state.proposals[index])
             }
-            if !expired.isEmpty {
+            // A crash may have happened on either side of a HomeKit callback.
+            // Never turn an interrupted approval back into a runnable request.
+            var interrupted = false
+            for index in state.proposals.indices where state.proposals[index].state == .approved {
+                state.proposals[index].state = .failed
+                state.proposals[index].error = "Niles closed while applying this change. Check Apple Home before trying again."
+                let id = state.proposals[index].id
+                state.operations[id] = nil
+                state.reviewedBatches[id] = nil
+                state.revertPlans[id] = state.revertPlans[id]?.movePrefix(state.moveProgress[id] ?? 0)
+                state.moveProgress[id] = nil
+                interrupted = true
+            }
+            // Retire pending device commands from older Mac versions without
+            // executing them. Keep the request IDs and history available to clients.
+            var retired = false
+            if configurationOnly {
+                for index in state.proposals.indices where state.proposals[index].state == .staged {
+                    let id = state.proposals[index].id
+                    guard state.operations[id]?.contains(where: \.controlsDevice) == true else { continue }
+                    state.proposals[index].state = .denied
+                    state.proposals[index].cancellationReason = "Niles only configures Apple Home."
+                    state.operations[id] = nil
+                    state.reviewedBatches[id] = nil
+                    retired = true
+                }
+            }
+            if interrupted || retired || !expired.isEmpty {
                 persistence.persist(state)
             }
             proposals = state.proposals
             operations = state.operations
+            reviewedBatches = state.reviewedBatches
             revertPlans = state.revertPlans
             reconfirmDetails = state.reconfirmDetails
             expiredAtLoad = expired
@@ -186,12 +260,28 @@ public actor ProposalStore {
         }
         let graph: HomeGraph
         do {
-            graph = try await homeKit.snapshot()
+            graph = try await planningSnapshot([BatchOperation(tool: tool, arguments: arguments)])
         } catch {
             throw ProposalStoreError.homeReadFailed(String(describing: error))
         }
         let plan = try planWith(tool, arguments, graph)
-        return stage(plan: plan)
+        try checkPolicy(plan.operations)
+        return stage(plan: plan, requests: [BatchOperation(tool: tool, arguments: arguments)])
+    }
+
+    private func planningSnapshot(_ requests: [BatchOperation]) async throws -> HomeGraph {
+        guard !requests.contains(where: { request in
+            WebhookPlanning.isWebhookTool(request.tool) || request.arguments?["kind"]?.stringValue?.lowercased() == "webhook"
+                || request.arguments?.keys.contains(where: { $0.lowercased() == "token" }) == true
+        }) else {
+            throw ProposalStoreError.invalidArguments("Webhook credentials cannot be included in a home change.")
+        }
+        let ids = Set(requests.compactMap { request -> String? in
+            guard request.tool == "write_characteristic",
+                  case .string(let id) = request.arguments?["accessoryId"] else { return nil }
+            return id
+        })
+        return try await ids.isEmpty ? homeKit.configuration() : homeKit.snapshot(accessoryIDs: ids)
     }
 
     /// Stores an already-planned change as one proposal. Retrying a request
@@ -209,10 +299,14 @@ public actor ProposalStore {
     /// the store's lifetime.
     @discardableResult
     public func stage(plan: Plan, expiresAt: Date) -> Proposal {
+        stage(plan: plan, expiresAt: expiresAt, requests: [])
+    }
+
+    private func stage(plan: Plan, expiresAt: Date? = nil, requests: [BatchOperation]) -> Proposal {
         expireSweep()
         if let pending = pendingMatch(of: plan) { return pending }
 
-        let proposal = Proposal(
+        var proposal = Proposal(
             id: Self.newId(),
             tool: plan.tool,
             title: plan.title,
@@ -222,8 +316,10 @@ public actor ProposalStore {
             card: plan.card,
             validation: plan.validation,
             createdAt: now(),
-            expiresAt: expiresAt
+            expiresAt: expiresAt ?? now().addingTimeInterval(lifetime)
         )
+        if !requests.isEmpty { reviewedBatches[proposal.id] = requests }
+        proposal.clientName = MCPGateway.submittingClient.map { String($0.prefix(64)) }
         proposals.append(proposal)
         operations[proposal.id] = plan.operations
         persistSnapshot()
@@ -273,7 +369,7 @@ public actor ProposalStore {
         }
         let graph: HomeGraph
         do {
-            graph = try await homeKit.snapshot()
+            graph = try await planningSnapshot(operations)
         } catch {
             throw ProposalStoreError.homeReadFailed(String(describing: error))
         }
@@ -290,7 +386,15 @@ public actor ProposalStore {
         guard failures.isEmpty else {
             throw ProposalStoreError.validationFailed(failures)
         }
-        return stage(plan: Self.merge(plans))
+        var moved = Set<String>()
+        for operation in plans.flatMap(\.operations) {
+            if case .assignAccessoryToRoom(_, let id, _) = operation, !moved.insert(id).inserted {
+                throw ProposalStoreError.invalidArguments("A device may only be moved once per request.")
+            }
+        }
+        let merged = Self.merge(plans)
+        try checkPolicy(merged.operations)
+        return stage(plan: merged, requests: operations)
     }
 
     // MARK: - Webhook configuration (W4)
@@ -442,6 +546,12 @@ public actor ProposalStore {
     /// returns, inside the same forward-only run and read back by the same
     /// evidence.
     public func approve(id: String, memberRestore: MemberRestore? = nil) async throws -> Proposal {
+        await beginDecision()
+        defer { endDecision() }
+        let pending = try proposal(id: id)
+        guard pending.state == .staged else {
+            throw ProposalStoreError.proposalNotPending(id: id, state: pending.state)
+        }
         // A revert proposal approved from the queue — the agent-facing
         // staged undo — takes the original plan's member restore (members
         // of objects this execution re-creates) and re-runs its conflict
@@ -455,19 +565,50 @@ public actor ProposalStore {
             if memberRestore == nil {
                 memberRestore = revertPlans[original]?.memberRestore
             }
-            if let plan = revertPlans[original] {
-                if let current = try? await homeKit.snapshot() {
-                    let divergences = plan.conflicts(in: current)
-                    guard divergences.isEmpty else {
-                        throw ProposalStoreError.undoConflict(id: id, divergences: divergences)
-                    }
-                }
+            guard let plan = revertPlans[original] else { throw ProposalStoreError.notRevertable(id: original) }
+            let current = try await homeKit.reviewSnapshot(for: plan.operations)
+            let divergences = plan.conflicts(in: current)
+            guard divergences.isEmpty else {
+                throw ProposalStoreError.undoConflict(id: id, divergences: divergences)
             }
         }
-        // The pre-execution state a revert would restore, captured at
-        // execution time — before the first operation runs. A read failure
-        // costs undo coverage, never execution.
-        let preGraph = try? await homeKit.snapshot()
+        let planned = operations[id] ?? []
+        try checkPolicy(planned)
+        let preGraph = try await homeKit.reviewSnapshot(for: planned)
+        if let members = reviewedBatches[id] {
+            let plans = try members.map { try planWith($0.tool, $0.arguments, preGraph) }
+            let reviewed = pending.tool == Self.batchToolName ? Self.merge(plans) : plans[0]
+            // A preceding rename can change the label on an otherwise identical
+            // scene action. Show the new label, but never apply it on this click.
+            if reviewed.card != pending.card, reviewed.operations == planned,
+               reviewed.entries == pending.entries, reviewed.title == pending.title,
+               planned.count == 1, case .addActionSet = planned.first,
+               let index = proposals.firstIndex(where: { $0.id == id && $0.state == .staged }) {
+                proposals[index].card = reviewed.card
+                persistSnapshot()
+                throw ProposalStoreError.invalidArguments(
+                    "The scene details changed. Review the updated actions before approving again."
+                )
+            }
+            guard reviewed.operations == operations[id], reviewed.entries == pending.entries,
+                  reviewed.card == pending.card else {
+                throw ProposalStoreError.invalidArguments("The home changed after review. Request a new plan.")
+            }
+        }
+        // Save the original room IDs before the first move. The cursor is
+        // advanced only after HomeKit accepts each individual operation.
+        let moving = !planned.isEmpty && planned.allSatisfy { operation in
+            if case .assignAccessoryToRoom = operation { return true }
+            return false
+        }
+        if moving && undoesProposal == nil {
+            guard let inverse = RevertPlanBuilder.plan(
+                operations: planned, createdIds: Array(repeating: nil, count: planned.count),
+                preGraph: preGraph, postGraph: preGraph
+            ) else { throw ProposalStoreError.invalidArguments("Could not save original rooms. No devices moved.") }
+            revertPlans[id] = inverse
+        }
+        var postGraph: HomeGraph?
         var executedOperations: [HomeKitOperation] = []
         var recordedCreatedIds: [String?] = []
         let approved = try await decide(id: id, to: .approved) { [homeKit] proposal, operations in
@@ -493,6 +634,11 @@ public actor ProposalStore {
                     do {
                         createdIds[index] = try await homeKit.perform(operation)
                         ranFlags[index] = true
+                        if moving && undoesProposal == nil && operations.count > 1 {
+                            guard checkpointMove(id: id, completed: index + 1) else {
+                                throw ProposalStoreError.invalidArguments("Could not save room changes. Stopped moving devices.")
+                            }
+                        }
                     } catch {
                         failureMessage = HomeKitErrorNarrative.describe(error)
                         throw error
@@ -517,8 +663,8 @@ public actor ProposalStore {
                     createdIds += [String?](repeating: nil, count: restoreOperations.count)
                     ranFlags += restoreFlags
                 }
-                let fresh = try? await homeKit.snapshot()
-                if let fresh {
+                postGraph = try? await homeKit.reviewSnapshot(for: allOperations)
+                if let fresh = postGraph {
                     let webhooksAfter = await homeKit.webhookConfigurations()
                     updated.evidence = ProposalEvidenceCollector.collect(
                         operations: allOperations, createdIds: createdIds, graph: fresh,
@@ -547,7 +693,8 @@ public actor ProposalStore {
                 // If even the read-back fails, the ran entries are still
                 // never confirmed: write_unconfirmed with the story on the
                 // row. Empty evidence is itself the honest observation.
-                if let fresh = try? await homeKit.snapshot() {
+                postGraph = try? await homeKit.reviewSnapshot(for: allOperations)
+                if let fresh = postGraph {
                     let webhooksAfter = await homeKit.webhookConfigurations()
                     updated.evidence = ProposalEvidenceCollector.collect(
                         operations: allOperations, createdIds: createdIds, graph: fresh,
@@ -571,24 +718,25 @@ public actor ProposalStore {
         if approved.state == .executed, let tokenKey = webhookTokenDeletions.removeValue(forKey: id) {
             webhookTokens?.deleteToken(for: tokenKey)
         }
-        // Only a clean execution offers undo: a failed one applied an
-        // unknown prefix of its operations, and no plan can honestly
-        // describe the partial state. Both snapshots read, the paired
-        // revert is built and kept for the undo flow — unless this was
-        // itself a revert: no undo of an undo, and a spent plan must never
-        // fire twice.
         if approved.state == .executed, let original = undoesProposal {
-            // The revert applied: the original is now undone and its plan
-            // is spent. The revert's own plan is not built.
             revertPlans[original] = nil
+            reviewedBatches[original] = nil
             persistSnapshot()
-        } else if approved.state == .executed, let preGraph,
-            let postGraph = try? await homeKit.snapshot(),
-            let plan = RevertPlanBuilder.plan(
-                operations: executedOperations, createdIds: recordedCreatedIds,
-                preGraph: preGraph, postGraph: postGraph
-            ) {
-            revertPlans[id] = plan
+        } else if undoesProposal == nil {
+            // With moves, each verified step has one independent inverse.
+            // A partial result must never offer to undo the skipped suffix.
+            let count = moving ? approved.evidence.prefix(while: \.confirmed).count
+                : (approved.state == .executed ? executedOperations.count : 0)
+            if count > 0, let postGraph {
+                revertPlans[id] = RevertPlanBuilder.plan(
+                    operations: Array(executedOperations.prefix(count)),
+                    createdIds: Array(recordedCreatedIds.prefix(count)),
+                    preGraph: preGraph, postGraph: postGraph
+                )
+            } else {
+                revertPlans[id] = nil
+            }
+            moveProgress[id] = nil
             persistSnapshot()
         }
         return approved
@@ -598,7 +746,26 @@ public actor ProposalStore {
     /// HomeKitSync rule the spec adopts — and denial is terminal.
     @discardableResult
     public func deny(id: String) async throws -> Proposal {
-        try await decide(id: id, to: .denied) { proposal, _ in proposal }
+        await beginDecision()
+        defer { endDecision() }
+        return try await decide(id: id, to: .denied) { proposal, _ in proposal }
+    }
+
+    /// Withdrawal uses the existing terminal denial state for older clients.
+    /// It competes with approval under the same lock and never executes a write.
+    public func cancel(id: String) async throws -> Proposal {
+        await beginDecision()
+        defer { endDecision() }
+        let request = try proposal(id: id)
+        if request.cancellationReason != nil { return request }
+        guard request.state == .staged else {
+            throw ProposalStoreError.proposalNotPending(id: id, state: request.state)
+        }
+        return try await decide(id: id, to: .denied) { request, _ in
+            var canceled = request
+            canceled.cancellationReason = "Withdrawn by a local agent."
+            return canceled
+        }
     }
 
     // MARK: - Reconfirm (W5)
@@ -623,7 +790,7 @@ public actor ProposalStore {
         else {
             return try self.proposal(id: id)
         }
-        guard let fresh = try? await homeKit.snapshot() else {
+        guard let fresh = try? await homeKit.reviewSnapshot(for: detail.operations) else {
             // Still no confirming read — the unconfirmed entries stand.
             return proposal
         }
@@ -681,6 +848,40 @@ public actor ProposalStore {
 
     // MARK: - Undo and batch approval
 
+    /// Only a human review supplies this list. Do not enumerate the queue again
+    /// between writes: more requests can arrive during any HomeKit call.
+    public func approveReviewed(
+        ids: [String], willApply: @Sendable (String, Int) async -> Void = { _, _ in }
+    ) async throws -> [Proposal] {
+        guard !ids.isEmpty, Set(ids).count == ids.count else {
+            throw ProposalStoreError.invalidArguments("Select each request only once.")
+        }
+        let reviewed = try ids.map { try proposal(id: $0) }
+        let undoing = reviewed[0].revertsProposalId != nil
+        guard reviewed.allSatisfy({ request in
+            request.state == .staged && request.error == nil && request.validation.passed &&
+            (request.revertsProposalId != nil) == undoing && request.tool != "set_trigger_state" &&
+            operations[request.id]?.contains(where: {
+                if case .setTriggerEnabled = $0 { return true }
+                return false
+            }) == false
+        }) else {
+            throw ProposalStoreError.invalidArguments("This selection has changed. Review your pending requests again.")
+        }
+        var results: [Proposal] = []
+        for request in reviewed {
+            try Task.checkCancellation()
+            await willApply(request.id, results.count)
+            guard try proposal(id: request.id) == request else {
+                throw ProposalStoreError.invalidArguments("A request changed. Review it again before continuing.")
+            }
+            let result = try await approve(id: request.id)
+            results.append(result)
+            guard result.isCleanlyApplied else { break }
+        }
+        return results
+    }
+
     /// Stages the paired revert of an executed proposal as a normal proposal
     /// — WITHOUT approving it. This is the agent-facing undo resource
     /// (`create(.undo, proposalId)`): the revert joins the queue like any
@@ -700,12 +901,14 @@ public actor ProposalStore {
         guard let original = proposals.first(where: { $0.id == proposalId }) else {
             throw ProposalStoreError.proposalNotFound(proposalId)
         }
-        guard original.state == .executed, let plan = revertPlans[proposalId] else {
+        guard (original.state == .executed || original.state == .failed),
+              let plan = revertPlans[proposalId] else {
             throw ProposalStoreError.notRevertable(id: proposalId)
         }
+        try checkPolicy(plan.operations)
         let current: HomeGraph
         do {
-            current = try await homeKit.snapshot()
+            current = try await homeKit.reviewSnapshot(for: plan.operations)
         } catch {
             throw ProposalStoreError.homeReadFailed(String(describing: error))
         }
@@ -713,14 +916,19 @@ public actor ProposalStore {
         guard divergences.isEmpty else {
             throw ProposalStoreError.undoConflict(id: proposalId, divergences: divergences)
         }
+        let moves = try plan.operations.compactMap { operation -> Plan? in
+            guard case .assignAccessoryToRoom(_, let accessory, let room) = operation else { return nil }
+            return try ProposalPlanner.assignAccessoryToRoom(accessoryId: accessory, roomId: room, graph: current)
+        }
+        let restoringRooms = !moves.isEmpty && moves.count == plan.operations.count
         let revert = stage(plan: Plan(
             tool: original.tool,
             title: "Undo — \(original.title)",
-            summary: "Restores the home to how it was before “\(original.title)” was applied.",
+            summary: restoringRooms ? "Move \(moves.count) devices back to their original rooms." : "Undo “\(original.title)”.",
             isDestructive: plan.operations.contains { Self.isDestructiveOperation($0) },
             operations: plan.operations,
-            entries: [],
-            card: [ProposalCardLine(.note, "Reverts “\(original.title)” — applying the paired inverse.")]
+            entries: restoringRooms ? moves.flatMap(\.entries) : [],
+            card: restoringRooms ? moves.flatMap(\.card) : [ProposalCardLine(.note, "Undo “\(original.title)”.")]
         ))
         if let index = proposals.firstIndex(where: { $0.id == revert.id }) {
             proposals[index].revertsProposalId = proposalId
@@ -795,8 +1003,6 @@ public actor ProposalStore {
         to next: ProposalState,
         execute: (Proposal, [HomeKitOperation]) async -> Proposal
     ) async throws -> Proposal {
-        await beginDecision()
-        defer { endDecision() }
         expireSweep()
         guard let index = proposals.firstIndex(where: { $0.id == id }) else {
             throw ProposalStoreError.proposalNotFound(id)
@@ -808,8 +1014,18 @@ public actor ProposalStore {
         // same proposal while execution is suspended fails the
         // canTransition check instead of double-executing.
         proposals[index].state = next
+        if next == .approved && !persistSnapshot() {
+            revertPlans[id] = nil
+            proposals[index].state = .staged
+            throw ProposalStoreError.invalidArguments("Could not save the approval. No changes were applied.")
+        }
         let updated = await execute(proposals[index], operations[id] ?? [])
         proposals[index] = updated
+        if updated.state != .failed || updated.tool != Self.batchToolName { reviewedBatches[id] = nil }
+        if updated.state == .failed, let inverse = revertPlans[id] {
+            revertPlans[id] = inverse.movePrefix(updated.evidence.prefix(while: \.confirmed).count)
+        }
+        moveProgress[id] = nil
         operations[id] = nil
         persistSnapshot()
         return updated
@@ -824,6 +1040,7 @@ public actor ProposalStore {
         for index in proposals.indices
         where proposals[index].state == .staged && proposals[index].expiresAt <= current {
             proposals[index].state = .expired
+            reviewedBatches[proposals[index].id] = nil
             operations[proposals[index].id] = nil
             expiredAny = true
         }
@@ -836,6 +1053,9 @@ public actor ProposalStore {
         proposals.first { pending in
             pending.state == .staged
                 && pending.tool == plan.tool
+                && pending.title == plan.title
+                && pending.card == plan.card
+                && pending.entries == plan.entries
                 && operations[pending.id] == plan.operations
         }
     }
@@ -856,7 +1076,7 @@ public actor ProposalStore {
         guard proposals.contains(where: { $0.state == .staged }) else { return }
         let graph: HomeGraph
         do {
-            graph = try await homeKit.snapshot()
+            graph = try await homeKit.configuration()
         } catch {
             // An unreadable home leaves every staged proposal unflagged and
             // staged; the next approval still validates against the graph.
@@ -911,12 +1131,16 @@ public actor ProposalStore {
     /// Rewrites the persisted state after a mutation batch. Write failures
     /// are logged by the file, never thrown — the in-memory store stays
     /// authoritative for the session.
-    private func persistSnapshot() {
-        guard let persistence else { return }
-        persistence.persist(ProposalPersistedState(
+    @discardableResult
+    private func persistSnapshot() -> Bool {
+        updates.continuation.yield()
+        guard let persistence else { return true }
+        return persistence.persist(ProposalPersistedState(
             proposals: proposals,
             operations: operations,
             revertPlans: revertPlans,
+            reviewedBatches: reviewedBatches,
+            moveProgress: moveProgress,
             reconfirmDetails: reconfirmDetails
         ))
     }

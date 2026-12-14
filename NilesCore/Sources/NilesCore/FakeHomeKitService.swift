@@ -22,10 +22,10 @@ public actor FakeHomeKitService: HomeKitWriting {
     /// of executing — deterministic partial-failure fixtures for the bulk
     /// paths (Approve All stops at the failing proposal; earlier steps stay
     /// applied). Never set by production code.
-    private var pendingFailure: (remaining: Int, error: HomeKitWriteError)?
+    private var pendingFailure: (skip: Int, remaining: Int, error: HomeKitWriteError)?
 
-    public func failNextPerforms(_ count: Int, with error: HomeKitWriteError) {
-        pendingFailure = (remaining: count, error: error)
+    public func failNextPerforms(_ count: Int, after successful: Int = 0, with error: HomeKitWriteError) {
+        pendingFailure = (skip: successful, remaining: count, error: error)
     }
 
     public init(graph: HomeGraph = HomeGraph()) {
@@ -47,7 +47,9 @@ public actor FakeHomeKitService: HomeKitWriting {
     // MARK: - HomeKitWriting
 
     public func perform(_ operation: HomeKitOperation) async throws -> String? {
-        if let failure = pendingFailure, failure.remaining > 0 {
+        if let failure = pendingFailure, failure.skip > 0 {
+            pendingFailure?.skip -= 1
+        } else if let failure = pendingFailure, failure.remaining > 0 {
             pendingFailure?.remaining -= 1
             throw failure.error
         }
@@ -71,12 +73,15 @@ public actor FakeHomeKitService: HomeKitWriting {
             // HomeKit's observable behavior: the deleted room's accessories
             // are reassigned to the default room.
             let displaced = graph.homes[h].rooms[r].accessories
+            for index in graph.homes[h].zones.indices {
+                graph.homes[h].zones[index].roomIds.removeAll { $0 == roomId }
+            }
             graph.homes[h].rooms.remove(at: r)
             guard !displaced.isEmpty else { return nil }
             if let d = graph.homes[h].rooms.firstIndex(where: { $0.name == "Default Room" }) {
                 graph.homes[h].rooms[d].accessories.append(contentsOf: displaced)
             } else {
-                let id = nextId(prefix: "room", existing: graph.homes[h].rooms.map(\.id))
+                let id = nextId(prefix: "room", existing: [roomId] + graph.homes[h].rooms.map(\.id))
                 graph.homes[h].rooms.append(HomeGraph.Room(id: id, name: "Default Room", accessories: displaced))
             }
             return nil
@@ -254,6 +259,7 @@ public actor FakeHomeKitService: HomeKitWriting {
                     detail: .event(HomeGraph.Trigger.Detail.EventDetail.reading(
                         events: events.map(eventRef(from:)),
                         endEvents: endEvents.isEmpty ? nil : endEvents.map(eventRef(from:)),
+                        recurrences: [],
                         executeOnce: executeOnce,
                         predicate: Self.predicateDescription(events)
                     ))
@@ -261,7 +267,7 @@ public actor FakeHomeKitService: HomeKitWriting {
             )
             return id
 
-        case .updateEventTrigger(_, let triggerId, let events, let endEvents, _, let executeOnce, let sceneId):
+        case .updateEventTrigger(_, let triggerId, let events, let endEvents, let recurrences, let executeOnce, let sceneId):
             let (h, t) = try indexOfTrigger(id: triggerId)
             guard case .event(let current) = graph.homes[h].triggers[t].detail else {
                 throw HomeKitWriteError.invalidOperation(
@@ -285,6 +291,7 @@ public actor FakeHomeKitService: HomeKitWriting {
             graph.homes[h].triggers[t].detail = .event(HomeGraph.Trigger.Detail.EventDetail.reading(
                 events: events.map(eventRef(from:)),
                 endEvents: nextEndEvents,
+                recurrences: recurrences ?? current.recurrences,
                 executeOnce: executeOnce ?? current.executeOnce,
                 predicate: Self.predicateDescription(events)
             ))
@@ -315,6 +322,11 @@ public actor FakeHomeKitService: HomeKitWriting {
                 )
             }
             graph.homes[h].triggers[t].detail = .timer(fireDate: fireDate, recurrence: recurrence)
+            return nil
+
+        case .renameTrigger(_, let triggerId, let name):
+            let (h, t) = try indexOfTrigger(id: triggerId)
+            graph.homes[h].triggers[t].name = name
             return nil
 
         case .removeTrigger(_, let triggerId):
@@ -356,12 +368,19 @@ public actor FakeHomeKitService: HomeKitWriting {
             _ = try indexOfAccessory(id: accessoryId)
             return nil
 
+        case .setDisplayType(let homeId, let accessoryId, let serviceId, let type):
+            let (h, r, a) = try indexOfAccessory(id: accessoryId)
+            guard graph.homes[h].id == homeId, let index = graph.homes[h].rooms[r].accessories[a].services
+                .firstIndex(where: { $0.id == serviceId }) else { throw HomeKitWriteError.objectMissing(serviceId) }
+            graph.homes[h].rooms[r].accessories[a].services[index].associatedServiceType = type
+            return nil
+
         case .renameService(_, let target, let to):
             let (h, r, a) = try indexOfAccessory(id: target.accessoryId)
             let services = graph.homes[h].rooms[r].accessories[a].services
             guard let s = services.firstIndex(where: { $0.id == target.service }) else {
                 throw HomeKitWriteError.objectMissing(
-                    "No service \(target.service) on “\(graph.homes[h].rooms[r].accessories[a].name)”."
+                    "No service \(target.service ?? "selected") on “\(graph.homes[h].rooms[r].accessories[a].name)”."
                 )
             }
             // The device resolver's name check runs at resolution; the fake
@@ -433,36 +452,6 @@ public actor FakeHomeKitService: HomeKitWriting {
         case .removeWebhook(let webhookId):
             webhookConfigs.removeAll { $0.id == webhookId }
             return nil
-
-        case .setAlias(let accessoryId, let serviceId, let alias):
-            // Aliases are Niles-local graph metadata, not HomeKit state —
-            // the fake mutates its graph's alias layer directly. The target
-            // must exist (the planner checks at stage time; execution
-            // re-checks against drift). Same target keeps its id.
-            guard graph.homes.flatMap(\.rooms).flatMap(\.accessories).contains(where: { $0.id == accessoryId })
-            else {
-                throw HomeKitWriteError.objectMissing("No accessory \(accessoryId) to alias.")
-            }
-            if let index = graph.aliases.firstIndex(where: { $0.accessoryId == accessoryId && $0.serviceId == serviceId }) {
-                let kept = graph.aliases[index]
-                graph.aliases[index] = DeviceAlias(
-                    id: kept.id, alias: alias, accessoryId: accessoryId,
-                    serviceId: serviceId, createdAt: kept.createdAt
-                )
-                return kept.id
-            }
-            let id = nextId(prefix: "alias", existing: graph.aliases.map(\.id))
-            graph.aliases.append(
-                DeviceAlias(id: id, alias: alias, accessoryId: accessoryId, serviceId: serviceId, createdAt: Date())
-            )
-            return id
-
-        case .removeAlias(let aliasId):
-            guard let index = graph.aliases.firstIndex(where: { $0.id == aliasId }) else {
-                throw HomeKitWriteError.objectMissing("No alias \(aliasId) to remove.")
-            }
-            graph.aliases.remove(at: index)
-            return nil
         }
     }
 
@@ -479,7 +468,8 @@ public actor FakeHomeKitService: HomeKitWriting {
         let accessory = graph.homes[h].rooms[r].accessories[a]
         var services = accessory.services.enumerated().filter { _, service in
             guard let wanted else { return true }
-            return service.name.caseInsensitiveCompare(wanted) == .orderedSame
+            return service.id.caseInsensitiveCompare(wanted) == .orderedSame
+                || service.name.caseInsensitiveCompare(wanted) == .orderedSame
                 || service.serviceType.map { $0.caseInsensitiveCompare(wanted) == .orderedSame } == true
         }
         if let serviceIndex {
@@ -493,7 +483,7 @@ public actor FakeHomeKitService: HomeKitWriting {
         for (s, service) in services {
             for (c, ref) in service.characteristics.enumerated()
             where ref.type.caseInsensitiveCompare(name) == .orderedSame
-                || ref.name.map { $0.caseInsensitiveCompare(name) == .orderedSame } == true {
+                || ref.name.map({ $0.caseInsensitiveCompare(name) == .orderedSame }) == true {
                 return (h, r, a, s, c)
             }
         }
@@ -534,22 +524,21 @@ public actor FakeHomeKitService: HomeKitWriting {
     /// the device adapter does.
     private func eventRef(from spec: TriggerEventSpec) -> HomeGraph.EventRef {
         switch spec {
-        case .characteristic(let accessoryId, let characteristic, let value, let op):
+        case .characteristic(let accessoryId, let characteristic, let value, let op, let selector, let index):
             let service = graph.homes.flatMap(\.rooms).flatMap(\.accessories)
-                .first { $0.id == accessoryId }?.services.first {
-                    $0.characteristics.contains {
-                        $0.type.caseInsensitiveCompare(characteristic) == .orderedSame
-                            || $0.name.map { $0.caseInsensitiveCompare(characteristic) == .orderedSame } == true
-                    }
-                }
+                .first { $0.id == accessoryId }?.selectedService(characteristic, service: selector, index: index)
             return HomeGraph.EventRef(
                 type: "characteristic",
                 characteristicType: characteristic,
                 valueDescription: value?.rendered,
                 accessoryId: accessoryId,
                 op: op.map { $0.rawValue },
-                serviceIndex: service?.serviceIndex
+                serviceIndex: service?.serviceIndex, serviceId: service?.id
             )
+        case .transition(let change):
+            var ref = HomeGraph.EventRef(type: "presence", characteristicType: nil, valueDescription: change.transition.rawValue)
+            ref.presenceUsers = change.users.rawValue
+            return ref
         case .presence(let atHome):
             return HomeGraph.EventRef(
                 type: "presence",
@@ -591,7 +580,7 @@ public actor FakeHomeKitService: HomeKitWriting {
                 accessoryId: accessoryId,
                 op: nil,
                 offsetMinutes: nil,
-                serviceIndex: resolvedService?.serviceIndex
+                serviceIndex: resolvedService?.serviceIndex, serviceId: resolvedService?.id
             )
         }
     }
@@ -630,6 +619,7 @@ public actor FakeHomeKitService: HomeKitWriting {
     /// human-readable equivalent, so the structured read's `readable` flag
     /// behaves the same as the device's.
     private static func predicateDescription(_ events: [TriggerEventSpec]) -> String? {
+        if events.contains(where: { if case .transition = $0 { return true }; return false }) { return nil }
         guard !events.contains(where: \.isPresence) else {
             let atHome = events.contains { event in
                 if case .presence(let atHome) = event { return atHome }

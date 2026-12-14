@@ -71,29 +71,21 @@ targets:
         # other contributors can override their own team without editing this file.
         DEVELOPMENT_TEAM: DVM2MJ6Z3Q
 
-  # W6 (spec art_nM0AhJg8): the approval queue in the menu bar. Built ONLY
-  # for Mac Catalyst — an iOS target with SUPPORTS_MACCATALYST, run with
-  # -destination 'platform=macOS,variant=Mac Catalyst' (the Dec 10 spike's
-  # verified combination). Provisioning rides the same com.gerstman.niles
-  # App ID and its HomeKit entitlement; LSUIElement keeps it out of the
-  # Dock — it lives in the menu bar. The target is an approval surface and
-  # nothing more: it calls NilesCore's proposal pipeline like the phone
-  # does, stages nothing on its own, and never applies without approval.
+  # UIKit owns HomeKit. The native macOS bundle owns the status item.
   NilesMenubar:
     type: application
     platform: iOS
     sources:
       - path: NilesMenubar
-      # The menubar app composes the same real-device HomeKit service the
-      # phone uses; the type lives with the iOS app sources, so it is
-      # shared into this target by path.
-      - path: Niles/DeviceHomeKitService.swift
+      - path: MacShared
+      - path: Niles/Assets.xcassets
+      - path: Niles/PrivacyInfo.xcprivacy
     entitlements:
       path: NilesMenubar/NilesMenubar.entitlements
       properties:
         com.apple.developer.homekit: true
-        keychain-access-groups:
-          - "$(AppIdentifierPrefix)com.gerstman.niles"
+        com.apple.security.app-sandbox: true
+        com.apple.security.network.server: true
     info:
       path: NilesMenubar/Info.plist
       properties:
@@ -113,11 +105,9 @@ targets:
         NSHomeKitUsageDescription: >-
           Niles reads your home layout so agents can propose configuration
           changes for your review, and applies changes you approve.
-        NSLocalNetworkUsageDescription: >-
-          Niles advertises an MCP server on your local network so agents on the
-          same network can discover and connect to it.
-        NSBonjourServices:
-          - "_niles-mcp._tcp"
+        LSApplicationCategoryType: public.app-category.utilities
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
     dependencies:
       - package: NilesCore
       # macOS-only AppKit bundle: owns the NSStatusItem/NSPopover that
@@ -126,12 +116,17 @@ targets:
       # phase for the cross-platform pair, so scripts/embed-bridge.sh
       # copies it in a post-phase script (below).
       - target: NilesMenubarBridge
+        link: false
+      - target: NilesCLI
+        link: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.gerstman.niles
         SUPPORTS_MACCATALYST: YES
+        PRODUCT_NAME: Niles
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         MARKETING_VERSION: "1.0.0"
-        CURRENT_PROJECT_VERSION: "2"
+        CURRENT_PROJECT_VERSION: "6"
         DEVELOPMENT_TEAM: DVM2MJ6Z3Q
     postBuildScripts:
       # Copies the built macOS bridge bundle into the app's PlugIns
@@ -149,6 +144,7 @@ targets:
     platform: macOS
     sources:
       - path: NilesMenubarBridge
+      - path: MacShared
     info:
       path: NilesMenubarBridge/Info.plist
       properties:
@@ -158,7 +154,30 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.gerstman.niles.menubar-bridge
         MACOSX_DEPLOYMENT_TARGET: "14.0"
+        SKIP_INSTALL: YES
         DEVELOPMENT_TEAM: DVM2MJ6Z3Q
+
+  NilesCLI:
+    type: tool
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: NilesCLI
+      - path: MacShared
+    entitlements:
+      path: NilesCLI/NilesCLI.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.network.client: true
+    settings:
+      base:
+        PRODUCT_NAME: niles
+        PRODUCT_BUNDLE_IDENTIFIER: com.gerstman.niles.cli
+        DEVELOPMENT_TEAM: DVM2MJ6Z3Q
+        SKIP_INSTALL: YES
+        ENABLE_HARDENED_RUNTIME: YES
+        CREATE_INFOPLIST_SECTION_IN_BINARY: YES
+        GENERATE_INFOPLIST_FILE: YES
 
 schemes:
   Niles:

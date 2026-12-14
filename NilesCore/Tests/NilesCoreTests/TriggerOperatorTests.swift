@@ -460,7 +460,7 @@ extension TriggerEventSpec {
     /// The same event with any explicit equality operator dropped, so a
     /// decoded pre-W1 event compares equal to one staged fresh.
     func withoutOperator() -> TriggerEventSpec {
-        guard case .characteristic(let accessoryId, let characteristic, let value, _) = self else {
+        guard case .characteristic(let accessoryId, let characteristic, let value, _, _, _) = self else {
             return self
         }
         return .characteristic(accessoryId: accessoryId, characteristic: characteristic, value: value, op: nil)

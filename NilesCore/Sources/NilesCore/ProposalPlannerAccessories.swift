@@ -143,7 +143,8 @@ extension ProposalPlanner {
         }
 
         var card: [ProposalCardLine] = [
-            ProposalCardLine(.remove, "Accessory “\(accessory.name)” · deleted"),
+            ProposalCardLine(.remove, "Remove “\(accessory.name)” from Apple Home"),
+            ProposalCardLine(.note, "Niles cannot undo this. You may need to pair the device again."),
         ]
         if let currentRoom {
             card.append(ProposalCardLine(.plain, "It leaves room “\(currentRoom.name)” and the home entirely."))

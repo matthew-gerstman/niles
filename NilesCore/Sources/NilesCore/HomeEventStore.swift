@@ -32,6 +32,7 @@ public actor HomeEventStore {
         /// mid-capture: the store opens a conservative gap from its last
         /// recorded event, because anything after it has no capture behind it.
         var captureOpen = false
+        var stoppedAt: Date?
     }
 
     private var events: [HomeEvent] = []
@@ -60,6 +61,7 @@ public actor HomeEventStore {
         events = state.events
         gaps = state.gaps
         captureOpen = state.captureOpen
+        pendingGapStart = state.stoppedAt
         if captureOpen {
             // The process died (or was killed) mid-capture. Events between
             // the last recorded one and now are unobserved; mark that.
@@ -169,7 +171,7 @@ public actor HomeEventStore {
     // MARK: - Persistence
 
     private func persist() {
-        let state = PersistedState(events: events, gaps: gaps, captureOpen: captureOpen)
+        let state = PersistedState(events: events, gaps: gaps, captureOpen: captureOpen, stoppedAt: pendingGapStart)
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try encoder.encode(state).write(to: fileURL, options: .atomic)

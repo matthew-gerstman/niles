@@ -35,6 +35,7 @@ public enum WriteRequest: Sendable, Equatable {
         recurrences: [[String: Int]]?, executeOnce: Bool?, sceneId: String?
     )
     case setTriggerState(triggerId: String, enabled: Bool, fireDate: Date?, recurrence: [String: Int]?)
+    case renameTrigger(triggerId: String, name: String)
     case deleteTrigger(triggerId: String)
     case renameAccessory(accessoryId: String, name: String)
     case identifyAccessory(accessoryId: String)
@@ -44,18 +45,12 @@ public enum WriteRequest: Sendable, Equatable {
     /// Rename one service of an accessory (`HMService.updateName`) — the
     /// W2 tool. Exactly one selector spelling (service or serviceIndex)
     /// names the gang; the parse refuses both or neither.
+    case setDisplayType(accessoryId: String, serviceId: String, displayAs: String)
     case renameService(accessoryId: String, service: String?, serviceIndex: Int?, name: String)
     /// A direct characteristic write, staged as a device-immediate proposal.
     case writeCharacteristic(
         accessoryId: String, service: String?, serviceIndex: Int?, characteristic: String, value: HomeKitValue
     )
-    /// Set (or re-set) a user-defined device alias (W5) — staged like any
-    /// write; the proposal shows the alias and its target.
-    case setAlias(accessoryId: String, serviceId: String?, alias: String)
-    /// Re-point an existing alias's text by alias id.
-    case updateAlias(aliasId: String, alias: String)
-    /// Remove one alias by id.
-    case removeAlias(aliasId: String)
     /// The paired revert of an executed proposal, staged by the store itself
     /// (`create(.undo, proposalId)`). Planning cannot build it — the
     /// RevertPlan lives in store state — so `ProposalStore.stage` intercepts
@@ -76,6 +71,23 @@ public enum WriteRequest: Sendable, Equatable {
 
     public static func parse(tool: String, arguments: [String: ToolArgument]?) throws -> WriteRequest {
         let args = Args(arguments)
+        // A silently dropped constraint can broaden when an automation fires.
+        // Check the resolved operation, including unified verbs and batch members.
+        switch tool {
+        case "write_characteristic":
+            try args.requireOnly(["accessoryId", "service", "serviceIndex", "characteristic", "value"])
+        case "create_timer_trigger":
+            try args.requireOnly(["homeId", "name", "fireDate", "recurrence", "sceneId"])
+        case "create_event_trigger":
+            try args.requireOnly(["homeId", "name", "events", "endEvents", "executeOnce", "sceneId"])
+        case "update_event_trigger":
+            try args.requireOnly(["triggerId", "events", "endEvents", "recurrences", "executeOnce", "sceneId"])
+        case "set_trigger_state":
+            try args.requireOnly(["triggerId", "enabled", "fireDate", "recurrence"])
+        case "migrate_actions":
+            try args.requireOnly(["accessoryId", "replacementId", "apply"])
+        default: break
+        }
         switch tool {
         case "create_room":
             return .createRoom(homeId: try args.string("homeId"), name: try args.string("name"))
@@ -156,6 +168,8 @@ public enum WriteRequest: Sendable, Equatable {
                 fireDate: try args.optionalIsoDate("fireDate"),
                 recurrence: try args.optionalRecurrence("recurrence")
             )
+        case "rename_trigger":
+            return .renameTrigger(triggerId: try args.string("triggerId"), name: try args.string("name"))
         case "delete_trigger":
             return .deleteTrigger(triggerId: try args.string("triggerId"))
         case "rename_accessory":
@@ -185,6 +199,9 @@ public enum WriteRequest: Sendable, Equatable {
                 serviceIndex: serviceIndex,
                 name: try args.string("name")
             )
+        case "set_display_as":
+            return .setDisplayType(accessoryId: try args.string("accessoryId"), serviceId: try args.string("serviceId"),
+                                   displayAs: try args.string("displayAs"))
         case "write_characteristic":
             let service = try args.optionalString("service")
             let serviceIndex = try args.optionalInt("serviceIndex")
@@ -213,16 +230,6 @@ public enum WriteRequest: Sendable, Equatable {
                 )
             }
             return .planAccessoryMigration(accessoryId: accessoryId)
-        case "set_alias":
-            return .setAlias(
-                accessoryId: try args.string("accessoryId"),
-                serviceId: try args.optionalString("serviceId"),
-                alias: try args.string("alias")
-            )
-        case "update_alias":
-            return .updateAlias(aliasId: try args.string("aliasId"), alias: try args.string("alias"))
-        case "remove_alias":
-            return .removeAlias(aliasId: try args.string("aliasId"))
         default:
             throw ProposalStoreError.unknownTool(tool)
         }
@@ -232,6 +239,13 @@ public enum WriteRequest: Sendable, Equatable {
 /// Argument accessors with precise, agent-readable failure messages.
 private struct Args {
     let raw: [String: ToolArgument]?
+
+    func requireOnly(_ allowed: Set<String>) throws {
+        let unknown = Set((raw ?? [:]).keys).subtracting(allowed)
+        guard unknown.isEmpty else {
+            throw ProposalStoreError.invalidArguments("Unsupported fields: \(unknown.sorted().joined(separator: ", ")). No changes requested.")
+        }
+    }
 
     init(_ raw: [String: ToolArgument]?) {
         self.raw = raw
@@ -441,6 +455,29 @@ private struct Args {
                 prefix + "must be an object with accessoryId and characteristic, or with presence."
             )
         }
+        let fields = Args(object)
+        let selectors: Set<String> = ["accessoryId", "service", "serviceIndex"]
+        if object["durationSeconds"] != nil {
+            try fields.requireOnly(["durationSeconds"])
+        } else if object["significantTime"] != nil {
+            try fields.requireOnly(["significantTime", "offsetMinutes"])
+            if let offset = object["offsetMinutes"], offset.intValue == nil || offset.intValue == Int.min {
+                throw ProposalStoreError.invalidArguments(prefix + "offsetMinutes must be a valid integer.")
+            }
+        } else if object["presence"] != nil {
+            try fields.requireOnly(["presence", "users"])
+            _ = try fields.optionalString("users")
+        } else if object["press"] != nil {
+            try fields.requireOnly(selectors.union(["press"]))
+        } else {
+            try fields.requireOnly(selectors.union(["characteristic", "value", "operator"]))
+            _ = try fields.optionalString("operator")
+        }
+        let service = try fields.optionalString("service")
+        let serviceIndex = try fields.optionalInt("serviceIndex")
+        guard service == nil || serviceIndex == nil else {
+            throw ProposalStoreError.invalidArguments(prefix + "Pass service or serviceIndex, never both.")
+        }
         // Duration (auto-revert) events: {durationSeconds: N} — end events
         // only; the planner refuses a duration in `events` by name.
         if let seconds = object["durationSeconds"]?.intValue {
@@ -459,12 +496,22 @@ private struct Args {
             return .significantTime(significantEvent: kind, offsetMinutes: offset)
         }
         if let presence = object["presence"]?.stringValue {
+            if let transition = PresenceChange.Transition(rawValue: presence) {
+                guard let users = PresenceChange.Users(rawValue: object["users"]?.stringValue ?? "homeUsers"),
+                      users == .homeUsers || transition == .everyEntry || transition == .everyExit else {
+                    throw ProposalStoreError.invalidArguments(prefix + "First arrival and last departure apply to homeUsers. Choose currentUser only for everyEntry or everyExit.")
+                }
+                return .transition(.init(transition: transition, users: users))
+            }
+            guard object["users"] == nil else {
+                throw ProposalStoreError.invalidArguments(prefix + "Use everyEntry or everyExit to choose a user scope.")
+            }
             switch presence {
             case "atHome": return .presence(atHome: true)
             case "away": return .presence(atHome: false)
             default:
                 throw ProposalStoreError.invalidArguments(
-                    prefix + "presence must be “atHome” or “away”."
+                    prefix + "Use everyEntry, everyExit, firstEntry, lastExit, atHome, or away."
                 )
             }
         }
@@ -477,13 +524,6 @@ private struct Args {
             ) else {
                 throw ProposalStoreError.invalidArguments(
                     prefix + "press must be “single”, “double”, or “long”."
-                )
-            }
-            let service = object["service"]?.stringValue
-            let serviceIndex = try optionalInt(object["serviceIndex"], name: prefix + "serviceIndex")
-            guard service == nil || serviceIndex == nil else {
-                throw ProposalStoreError.invalidArguments(
-                    prefix + "pass one service selector — “service” or “serviceIndex”, never both."
                 )
             }
             guard let accessoryId = object["accessoryId"]?.stringValue else {
@@ -532,7 +572,8 @@ private struct Args {
         } else {
             op = nil
         }
-        return .characteristic(accessoryId: accessoryId, characteristic: characteristic, value: value, op: op)
+        return .characteristic(accessoryId: accessoryId, characteristic: characteristic, value: value,
+                               op: op, service: service, serviceIndex: serviceIndex)
     }
 
     private static let recurrenceKeys: Set<String> = [
@@ -566,7 +607,8 @@ private struct Args {
         guard let characteristic = object["characteristic"]?.stringValue else {
             throw ProposalStoreError.invalidArguments(prefix + "characteristic is required (string).")
         }
-        let service = object["service"]?.stringValue
+        try Args(object).requireOnly(["accessoryId", "service", "serviceIndex", "characteristic", "value"])
+        let service = try Args(object).optionalString("service")
         let serviceIndex = try optionalInt(
             object["serviceIndex"], name: prefix + "serviceIndex"
         )

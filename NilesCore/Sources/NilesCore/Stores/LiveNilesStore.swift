@@ -106,22 +106,6 @@ public final class LiveNilesStore {
         pollingTask = nil
     }
 
-    /// The menubar host's serving start. Device-only serving follows the
-    /// toggle alone: there is no foreground cycle to gate it (a windowless
-    /// LSUIElement app's scene drops inactive immediately, and this start
-    /// never stops on scene phase), the loopback binding is the trust
-    /// surface, and the first-open consent sheet models network exposure
-    /// this mode never has. The user's kill switch still wins — a popover
-    /// toggle-off persists across relaunch.
-    public func startServingForMenubar() async {
-        await coordinator.revalidateProposals()
-        if !dashboard.userStoppedServer {
-            await coordinator.start()
-        }
-        start()
-        await refresh()
-    }
-
     /// Scene-phase handoff from the app entry: active means serving only
     /// with recorded consent (the first-open approval, `mayAutoServe`), and
     /// never over the user's kill switch; anything else stops the server.
@@ -290,7 +274,7 @@ public final class LiveNilesStore {
             // The queue screen surfaces the webhook circuit breaker's state
             // (armed, or tripped with the reason and a manual reset).
             if let webhooks {
-                await queue.applyBreakerState(await webhooks.breakerState)
+                queue.applyBreakerState(await webhooks.breakerState)
             } else {
                 queue.applyBreakerState(nil)
             }

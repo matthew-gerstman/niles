@@ -1,139 +1,164 @@
-#if os(macOS) || targetEnvironment(macCatalyst)
 import Foundation
 import NilesCore
 
-/// The menubar queue's SNAPSHOT BUILDER (spec art_nM0AhJg8, W6). Pure
-/// approval surface — it reads proposals the CRUD core already validated
-/// and emits plain values only, because the AppKit bridge bundle that
-/// renders them cannot link NilesCore (macOS vs macabi binaries): the only
-/// things that cross are strings, numbers, arrays, and dictionaries.
-///
-/// Every decision-bearing decision from the original SwiftUI renderer is
-/// preserved: the three `MenubarQueueState` states (queued, empty, partial
-/// failure — tested in NilesCoreTests), the per-proposal diff bullets shown
-/// BEFORE anything runs, and W5's rule that the applied badge is sent only
-/// for a confirmed read-back (write_unconfirmed never renders as applied).
-///
-/// The bridge-side dumb renderer is `BridgeQueueView` in
-/// NilesMenubarBridge/StatusItemController.swift; this dictionary schema is
-/// the contract between the two.
-enum MenubarQueueSnapshot {
-    @MainActor
-    static func build(store: LiveNilesStore) -> [String: Any] {
-        let queue = store.queue
-        let state = MenubarQueueState.of(
-            stagedCount: queue.pendingProposals.count,
-            destructiveCount: queue.pendingProposals.filter { $0.isDestructive }.count,
-            lastBulkOutcome: queue.lastBulkOutcome
-        )
-        var snapshot: [String: Any] = [
-            "serving": NSNumber(value: store.dashboard.serverIsRunning),
-            // Device-only serving names its endpoint openly: the loopback
-            // binding is the trust boundary, so the URL is not a secret —
-            // it is the one fact a human or local agent needs to connect.
-            "endpointNote": "localhost:\(MenubarEnvironment.port)/mcp · loopback only — this Mac",
-        ]
-        switch state {
-        case .empty:
-            snapshot["state"] = "empty"
-
-        case .queued(let count, let destructiveCount):
-            snapshot["state"] = "queued"
-            snapshot["countText"] = "◦\(count) staged"
-            snapshot["expiresNote"] = "expires in 24h · approving runs read-back per op"
-            snapshot["bulkEnabled"] = NSNumber(value: !queue.isApprovingAll)
-            if destructiveCount > 0 {
-                snapshot["destructiveNote"] = destructiveNote(destructiveCount)
-            }
-            snapshot["rows"] = queue.pendingProposals.map { row($0, queue: queue) }
-
-        case .partialFailure(let failed, let verifiedCount):
-            snapshot["state"] = "partialFailure"
-            // Approve All stopped at the failed step: it is named with its
-            // HomeKit error, and everything that applied stays undoable —
-            // restoring it is the pipeline's conflict-checked revert, never
-            // a rewind.
-            snapshot["failures"] = failed.map { failure in
-                [
-                    "title": failedTitle(failure),
-                    "message": failure.errorMessage,
-                    // The failed proposal is terminal — the store dropped its
-                    // operations, so re-staging it is the agent's job. The row
-                    // names the failure rather than faking a retry.
-                    "restageNote": restageNote(failure),
-                ]
-            }
-            snapshot["verifiedSummary"] = verifiedSummary(verifiedCount)
-        }
-        return snapshot
-    }
-
-    // MARK: - Row builder (mirrors the original MenubarProposalRow)
-
-    @MainActor
-    private static func row(_ proposal: NilesProposal, queue: LiveQueueStore) -> [String: Any] {
-        let inFlight = queue.decisionsInFlight[proposal.id]
+extension Inbox.Request {
+    init(_ proposal: Proposal, canUndo: Bool, canResume: Bool, original: Proposal? = nil) {
+        let entries = proposal.entries
+        let moves = !entries.isEmpty && entries.allSatisfy { $0.op == .move }
         let verification = WriteVerification.of(proposal)
-        let bullets = ProposalQueueSummary.bullets(
-            from: proposal.orderedChanges.map { $0.text }
-        )
-        var result: [String: Any] = [
-            "id": proposal.id,
-            "title": proposal.title,
-            "bullets": bullets.lines,
-            "overflow": NSNumber(value: bullets.overflowCount),
-        ]
-        // The applied badge ONLY travels for a confirmed read-back —
-        // write_unconfirmed blocks it (W5's rule).
-        if let verification, verification.showsAppliedBadge {
-            result["badge"] = "applied ✓"
-            result["badgeColor"] = "green"
-        } else if verification == .writeFailed {
-            result["badge"] = "write_failed"
-            result["badgeColor"] = "red"
-        } else if verification == .writeUnconfirmed {
-            result["badge"] = "write_unconfirmed"
-            result["badgeColor"] = "orange"
+        let waiting = proposal.state == .staged
+        let status: String
+        switch proposal.state {
+        case .staged: status = "Needs review"
+        case .approved: status = "Applying changes…"
+        case .denied: status = proposal.cancellationReason == nil ? "Declined" : "Canceled"
+        case .expired: status = "Expired"
+        case .executed:
+            status = verification == .verified ? (proposal.tool == "execute_scene" ? "Sent to Apple Home" : "Applied") : "Couldn’t confirm"
+        case .failed:
+            let verified = proposal.evidence.filter(\.confirmed).count
+            let skipped = proposal.evidence.filter(\.notRun).count
+            let failed = proposal.evidence.filter { $0.verification == .writeFailed }.count
+            let uncertain = proposal.evidence.count - verified - skipped - failed
+            status = proposal.evidence.count > 1
+                ? ["\(verified) applied", "\(failed) failed", uncertain > 0 ? "\(uncertain) unconfirmed" : nil,
+                   "\(skipped) skipped"].compactMap { $0 }.joined(separator: " · ")
+                : "Couldn’t finish"
         }
-        if proposal.isDestructive {
-            result["destructive"] = "Destructive"
+        var title = Self.userText(proposal.title)
+        var action = proposal.isDestructive ? "Confirm Removal" : "Approve"
+        var groups: [Inbox.Group] = []
+        if moves {
+            let byRoom = Dictionary(grouping: entries) { $0.after ?? "New room" }
+            title = entries.count == 1 ? "Move \(entries[0].object.name ?? "device")" : "Move \(entries.count) devices"
+
+            groups = byRoom.keys.sorted().map { room in
+                Inbox.Group(title: "Move to \(room)", lines: byRoom[room, default: []].map {
+                    "\($0.object.name ?? "Device") · \($0.before ?? "Unassigned") → \(room)"
+                })
+            }
+        } else {
+            if proposal.tool == ProposalStore.batchToolName && proposal.revertsProposalId == nil {
+                let count = proposal.card.compactMap { ProposalCardBanner.fields(of: $0.text) }.count
+                title = "Review \(count) changes"
+            }
+            var heading = ""
+            var lines: [String] = []
+            for (index, line) in proposal.card.enumerated() {
+                // Older stored cards can contain instructions for retired tools.
+                if line.kind == .note && (line.text.contains("execute_scene") ||
+                    line.text.hasPrefix("Creating this scene")) { continue }
+                if index == 0, proposal.tool == "create_scene", proposal.revertsProposalId == nil,
+                   line.kind == .add, proposal.card.dropFirst().contains(where: { $0.kind == .add }) { continue }
+                if let banner = ProposalCardBanner.fields(of: line.text) {
+                    if !lines.isEmpty { groups.append(.init(title: heading, lines: lines)) }
+                    heading = banner.title
+                    lines = []
+                } else {
+                    let prefix = line.kind == .add ? "+ " : line.kind == .remove ? "− " : ""
+                    let text = Self.userText(line.text)
+                    lines.append(prefix + text)
+                }
+            }
+            if !lines.isEmpty { groups.append(.init(title: heading, lines: lines)) }
         }
-        if let staleReason = proposal.staleReason {
-            result["staleNote"] = staleReason
+        if proposal.revertsProposalId != nil {
+            if moves { title = "Restore original rooms" }
+            action = "Undo Change"
         }
-        if let failure = queue.decisionFailures[proposal.id] {
-            result["failureNote"] = failure
+        else if proposal.tool == "set_trigger_state" { action = "Update Automation" }
+
+        if !proposal.evidence.isEmpty {
+            groups.insert(.init(title: "Results", lines: proposal.evidence.map { evidence in
+                let mark = switch evidence.verification {
+                case .verified: "✓"
+                case .writeFailed: "Failed ·"
+                case .notRun: "Skipped ·"
+                case .writeUnconfirmed: "Unconfirmed ·"
+                }
+                return "\(mark) \(evidence.notRun ? evidence.claim : evidence.observed)"
+            }), at: 0)
         }
-        if proposal.isPending {
-            result["actions"] = ["approve", "deny"]
-        } else if queue.undoStates[proposal.id] == .idle {
-            result["actions"] = ["undo"]
+        let inverse = original.flatMap { source -> ProposalDiffEntry? in
+            guard source.entries.count == 1, source.entries.first?.op == .rename,
+                  source.card.count == 1, source.card.first?.kind == .plain else { return nil }
+            return source.entries.first
         }
-        if let inFlight {
-            result["inFlight"] = inFlight == .approving ? "Approving…" : "Denying…"
+        let first = entries.first ?? inverse
+        let kind = first?.object.kind
+        let noun: String = switch kind {
+        case .room: "Room"
+        case .accessory: "Device"
+        case .zone: "Zone"
+        case .scene: "Scene"
+        case .serviceGroup: "Group"
+        case .trigger: "Automation"
+        default: "Item"
         }
-        return result
+        // A compact diff is sufficient only when it replaces a single plain line.
+        // Service renames, warnings and compound requests retain the full review.
+        let compactRename = entries.count == 1 && first?.op == .rename &&
+            proposal.card.count == 1 && proposal.card.first?.kind == .plain &&
+            proposal.revertsProposalId == nil && !proposal.isDestructive
+        if compactRename { title = "Rename " + noun }
+        if inverse != nil { title = "Undo Rename" }
+        self.init(id: proposal.id, title: title, client: proposal.clientName ?? "Local agent",
+                  date: proposal.createdAt, expiry: proposal.expiresAt, status: status,
+                  pending: waiting, destructive: proposal.isDestructive, action: action, groups: groups,
+                  note: proposal.error ?? proposal.cancellationReason, canUndo: canUndo && (verification == .verified || proposal.state == .failed),
+                  canResume: canResume, unconfirmed: verification == .writeUnconfirmed)
+        symbol = switch kind {
+        case .room: "door.left.hand.closed"
+        case .accessory: "lightbulb.fill"
+        case .zone: "square.stack.3d.up.fill"
+        case .scene: "moon.stars.fill"
+        case .serviceGroup: "square.grid.2x2.fill"
+        case .trigger: "clock.fill"
+        default: "house.fill"
+        }
+        needsAttention = proposal.state == .failed || unconfirmed
+        isUndo = proposal.revertsProposalId != nil
+        individualOnly = proposal.tool == "set_trigger_state"
+        activityTitle = status + " · " + title
+        if compactRename, let before = first?.before, let after = first?.after {
+            rename = .init(before: before, after: after)
+            workingTitle = "Renaming \(noun.lowercased())…"
+            activityTitle = proposal.isCleanlyApplied ? "Renamed to \(after)" : "\(status) · Rename \(before)"
+        }
+        if let inverse, let before = inverse.after, let after = inverse.before {
+            rename = .init(before: before, after: after)
+            workingTitle = "Restoring name…"
+            if proposal.isCleanlyApplied { activityTitle = "Restored " + after }
+        }
+        if moves, let first {
+            moveCount = entries.count
+            tracksMoves = proposal.revertsProposalId == nil
+            workingTitle = moveCount == 1 ? "Moving device…" : "Moving devices…"
+            if entries.allSatisfy({ $0.before == first.before && $0.after == first.after }) {
+                route = "\(first.before ?? "Unassigned") → \(first.after ?? "New room")"
+            }
+            if proposal.isCleanlyApplied {
+                let target = entries.allSatisfy { $0.after == first.after } ? first.after.map { " to " + $0 } ?? "" : ""
+                activityTitle = "Moved " + (moveCount == 1 ? first.object.name ?? "device" : "\(moveCount) devices") + target
+            }
+        }
+        if canResume, let index = proposal.evidence.firstIndex(where: { $0.verification == .writeFailed }) {
+            remaining = proposal.evidence.count - index
+        }
     }
 
-    // MARK: - Text builders (string interpolation lives here, keyed paths
-    // never leave this file)
-
-    private static func failedTitle(_ failure: MenubarBulkFailure) -> String {
-        failure.title + " — write_failed"
-    }
-
-    private static func restageNote(_ failure: MenubarBulkFailure) -> String {
-        "Ask your agent to re-stage “" + failure.title + "”."
-    }
-
-    private static func verifiedSummary(_ count: Int) -> String {
-        let noun = count == 1 ? "step" : "steps"
-        return "\(count) \(noun) applied and verified."
-    }
-
-    private static func destructiveNote(_ count: Int) -> String {
-        let noun = count == 1 ? "change" : "changes"
-        return "\(count) destructive \(noun) — review before approving."
+    private static func userText(_ line: String) -> String {
+        line.replacingOccurrences(of: "⚠ ", with: "")
+            .replacingOccurrences(of: "Created disabled — arming it takes a separate set_trigger_state approval.",
+                                  with: "You’ll review a separate request to turn this automation on.")
+            .replacingOccurrences(of: "Created without a scene — HomeKit cannot arm it; recreate with a scene to enable it later.",
+                                  with: "This automation has no scene to run. It will stay off.")
+            .replacingOccurrences(of: "Arming this automation lets Apple Home run it even when Niles is closed.",
+                                  with: "Apple Home will run this automation even when Niles is closed.")
+            .replacingOccurrences(of: "event trigger", with: "automation")
+            .replacingOccurrences(of: "Event trigger", with: "Automation")
+            .replacingOccurrences(of: "timer trigger", with: "schedule")
+            .replacingOccurrences(of: "Timer trigger", with: "Schedule")
+            .replacingOccurrences(of: "created DISABLED", with: "starts off")
     }
 }
-#endif

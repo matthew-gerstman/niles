@@ -382,9 +382,6 @@ import Testing
         await #expect(throws: CRUDError.self) {
             try await core.delete(.sceneExecution, id: "scene-1", deleteLinkedTriggers: false)
         }
-        // Declared but not yet implemented (W4) — refused by name. The W5
-        // kinds (alias, device-map) are implemented now and exercised in
-        // DeviceMapTests.
         await #expect(throws: CRUDError.self) {
             try await core.create(.webhook, .newRoom(homeId: "home-1", name: "X"))
         }

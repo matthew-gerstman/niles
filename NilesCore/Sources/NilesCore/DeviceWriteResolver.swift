@@ -98,6 +98,7 @@ struct DeviceHomeView: Equatable, Sendable {
         /// direct-write check enforces. Nil when HomeKit exposes none;
         /// nil stays permissive, like other capability data.
         var metadata: HomeGraph.CharacteristicMetadata?
+        var writable: Bool?
     }
 
     /// How a characteristic renders values, from `HMCharacteristicMetadata.format`.
@@ -159,20 +160,15 @@ enum DeviceWriteStep: Equatable, Sendable {
         recurrences: [DateComponents]?, executeOnce: Bool?, sceneId: String?
     )
     case setTriggerEnabled(homeId: String, triggerId: String, enabled: Bool)
-    /// `HMTimerTrigger.fireDate` is readonly — a schedule change removes the
-    /// old trigger and re-adds a new one with the same shape, then restores
-    /// the prior enabled state (the only place a write may arm a trigger, and
-    /// only because a human already approved it). Returns the new id.
-    case replaceTimerTrigger(
-        homeId: String, triggerId: String, fireDate: Date, recurrence: DateComponents?,
-        wasEnabled: Bool, linkedSceneIds: [String]
-    )
+    case updateTimerTrigger(homeId: String, triggerId: String, fireDate: Date, recurrence: DateComponents?)
+    case renameTrigger(homeId: String, triggerId: String, to: String)
     case removeTrigger(homeId: String, triggerId: String)
     case renameAccessory(homeId: String, accessoryId: String, to: String)
     case identifyAccessory(homeId: String, accessoryId: String)
     case assignAccessoryToRoom(homeId: String, accessoryId: String, roomId: String)
     case unblockAccessory(homeId: String, accessoryId: String)
     case removeAccessory(homeId: String, accessoryId: String)
+    case setDisplayType(homeId: String, accessoryId: String, serviceId: String, type: String?)
     case renameService(homeId: String, accessoryId: String, serviceId: String, to: String)
     case writeCharacteristic(homeId: String, action: ResolvedAction)
 }
@@ -194,6 +190,7 @@ struct ResolvedAction: Equatable, Sendable {
 enum ResolvedEvent: Equatable, Sendable {
     case characteristic(id: String, type: String, value: ResolvedTriggerValue, op: TriggerOperator? = nil)
     case presence(atHome: Bool)
+    case transition(PresenceChange)
     /// `HMSignificantTimeEvent` — sunrise/sunset with a minute offset.
     case significantTime(significantEvent: SignificantTimeEventKind, offsetMinutes: Int?)
     /// `HMDurationEvent` — fires N seconds after the trigger runs.
@@ -372,7 +369,11 @@ enum DeviceWriteResolver {
             }
             return [.setTriggerEnabled(homeId: resolvedHome.id, triggerId: resolvedTrigger.id, enabled: enabled)]
         case .updateTimerTrigger(let homeId, let triggerId, let fireDate, let recurrence):
-            return [try resolveReplaceTimerTrigger(homeId: homeId, triggerId: triggerId, fireDate: fireDate, recurrence: recurrence, in: view)]
+            return [try resolveUpdateTimerTrigger(homeId: homeId, triggerId: triggerId, fireDate: fireDate, recurrence: recurrence, in: view)]
+        case .renameTrigger(let homeId, let triggerId, let name):
+            let home = try home(id: homeId, in: view)
+            guard home.triggers.contains(where: { $0.id == triggerId }) else { throw HomeKitWriteError.objectMissing(triggerId) }
+            return [.renameTrigger(homeId: homeId, triggerId: triggerId, to: name)]
         case .removeTrigger(let homeId, let triggerId):
             return [.removeTrigger(homeId: try home(id: homeId, in: view).id, triggerId: try trigger(id: triggerId, in: view).id)]
         case .renameAccessory(let homeId, let accessoryId, let to):
@@ -417,13 +418,13 @@ enum DeviceWriteResolver {
             let resolvedHome = try home(id: homeId, in: view)
             let resolvedAccessory = try accessory(id: accessoryId, in: resolvedHome)
             return [.removeAccessory(homeId: resolvedHome.id, accessoryId: resolvedAccessory.id)]
-        case .setAlias, .removeAlias:
-            // Aliases are Niles-local metadata — `perform` applies them to
-            // the alias store before the resolver ever runs. Reaching here
-            // means a caller bypassed the executor's interception.
-            throw HomeKitWriteError.invalidOperation(
-                "Alias operations are Niles-local metadata and never resolve to device steps."
-            )
+        case .setDisplayType(let homeId, let accessoryId, let serviceId, let type):
+            let home = try home(id: homeId, in: view)
+            let device = try accessory(id: accessoryId, in: home)
+            guard device.services.contains(where: { $0.id == serviceId }) else {
+                throw HomeKitWriteError.objectMissing("The reviewed service is no longer available.")
+            }
+            return [.setDisplayType(homeId: homeId, accessoryId: accessoryId, serviceId: serviceId, type: type)]
         case .renameService(let homeId, let target, let to):
             let resolvedHome = try home(id: homeId, in: view)
             let resolvedAccessory = try accessory(id: target.accessoryId, in: resolvedHome)
@@ -432,7 +433,7 @@ enum DeviceWriteResolver {
             // the same re-resolution every staged reference gets.
             guard let resolvedService = resolvedAccessory.services.first(where: { $0.id == target.service }) else {
                 throw HomeKitWriteError.objectMissing(
-                    "No service \(target.service) on “\(resolvedAccessory.name)”."
+                    "No service \(target.service ?? "selected") on “\(resolvedAccessory.name)”."
                 )
             }
             if let why = nameViolation(to) {
@@ -449,6 +450,9 @@ enum DeviceWriteResolver {
         case .writeCharacteristic(let homeId, let spec):
             let home = try home(id: homeId, in: view)
             let target = try resolveTarget(spec, in: home)
+            guard target.characteristic.writable != false else {
+                throw HomeKitWriteError.invalidOperation("This characteristic is read-only.")
+            }
             // The same value check staging runs — a proposal that passes
             // staging must execute, and one that fails staging must fail
             // everywhere.
@@ -641,7 +645,7 @@ enum DeviceWriteResolver {
         }
     }
 
-    private static func resolveReplaceTimerTrigger(
+    private static func resolveUpdateTimerTrigger(
         homeId: String, triggerId: String, fireDate: Date, recurrence: [String: Int], in view: DeviceHomeView
     ) throws -> DeviceWriteStep {
         let home = try home(id: homeId, in: view)
@@ -650,9 +654,8 @@ enum DeviceWriteResolver {
             throw HomeKitWriteError.invalidOperation("Trigger “\(old.name)” is not a timer trigger; it has no fire date.")
         }
         let components = try timerComponents(fireDate: fireDate, recurrence: recurrence)
-        return .replaceTimerTrigger(
-            homeId: home.id, triggerId: old.id, fireDate: fireDate, recurrence: components,
-            wasEnabled: old.isEnabled, linkedSceneIds: old.linkedSceneIds
+        return .updateTimerTrigger(
+            homeId: home.id, triggerId: old.id, fireDate: fireDate, recurrence: components
         )
     }
 
@@ -662,8 +665,7 @@ enum DeviceWriteResolver {
     /// carrying the characteristic) -> characteristic (by type or name).
     /// The W2 selector rule runs here exactly as at staging: a selector
     /// resolves to exactly one service carrying the characteristic or
-    /// fails listing candidates; no selector keeps first-match (never a
-    /// silent divergence between the two sites).
+    /// fails listing candidates, including when no selector was provided.
     private static func resolveTarget(
         _ spec: SceneActionSpec, in home: DeviceHomeView.Home
     ) throws -> (accessory: DeviceHomeView.Accessory, service: DeviceHomeView.Service, characteristic: DeviceHomeView.Characteristic) {
@@ -703,6 +705,9 @@ enum DeviceWriteResolver {
 
     private static func resolveAction(_ spec: SceneActionSpec, in home: DeviceHomeView.Home) throws -> ResolvedAction {
         let (accessory, service, characteristic) = try resolveTarget(spec, in: home)
+        guard characteristic.writable != false else {
+            throw HomeKitWriteError.invalidOperation("This characteristic is read-only.")
+        }
         // The same full metadata check staging runs (kind, bounds, step,
         // valid values) — a proposal that passes staging must execute, and
         // one that fails staging must fail everywhere.
@@ -734,13 +739,14 @@ enum DeviceWriteResolver {
         }
         return try events.map { event in
             switch event {
-            case .characteristic(let accessoryId, let characteristicType, let value, let op):
+            case .characteristic(let accessoryId, let characteristicType, let value, let op, let service, let index):
                 let accessory = try accessory(id: accessoryId, in: home)
-                guard let characteristic = accessory.services.flatMap(\.characteristics)
-                    .first(where: { characteristicMatches($0, characteristicType) }) else {
-                    throw HomeKitWriteError.objectMissing(
-                        "Accessory “\(accessory.name)” has no characteristic \(characteristicType)."
-                    )
+                let candidates = ServiceSelectorRule.candidates(from: accessory)
+                guard case .resolved(let target, nil) = ServiceSelectorRule.select(
+                    service: service, serviceIndex: index, characteristic: characteristicType, in: candidates
+                ), let characteristic = accessory.services.first(where: { $0.id == target.id })?
+                    .characteristics.first(where: { characteristicMatches($0, characteristicType) }) else {
+                    throw HomeKitWriteError.objectMissing("The watched service is missing or ambiguous.")
                 }
                 if let why = TriggerOperator.violation(
                     op: op, value: value, format: characteristic.metadata?.format
@@ -767,6 +773,7 @@ enum DeviceWriteResolver {
                     resolved = .number(numeric)
                 }
                 return .characteristic(id: characteristic.id, type: characteristic.type, value: resolved, op: op)
+            case .transition(let change): return .transition(change)
             case .presence(let atHome):
                 return .presence(atHome: atHome)
             case .significantTime(let significantEvent, let offsetMinutes):
@@ -826,8 +833,7 @@ enum DeviceWriteResolver {
     private static func characteristicMatches(
         _ characteristic: DeviceHomeView.Characteristic, _ wanted: String
     ) -> Bool {
-        characteristic.type.caseInsensitiveCompare(wanted) == .orderedSame
-            || characteristic.name?.caseInsensitiveCompare(wanted) == .orderedSame
+        ServiceSelectorRule.matches(type: characteristic.type, name: characteristic.name, wanted: wanted)
     }
 
     /// Whether a value's type fits a characteristic's rendering family — one
@@ -937,7 +943,7 @@ enum DeviceWriteResolver {
     /// whole-minute intervals of at least 5 minutes and at most 5 weeks —
     /// `HMHome.addTrigger` returns HMError errors otherwise, so the resolver
     /// rejects them up front where the agent can fix them before approval.
-    private static func timerComponents(fireDate: Date, recurrence: [String: Int]) throws -> DateComponents? {
+    static func timerComponents(fireDate: Date, recurrence: [String: Int]) throws -> DateComponents? {
         guard Calendar.current.dateComponents([.second], from: fireDate).second == 0 else {
             throw HomeKitWriteError.invalidOperation(
                 "Timer fire dates must fall on the minute boundary — \(fireDate) has a seconds component."

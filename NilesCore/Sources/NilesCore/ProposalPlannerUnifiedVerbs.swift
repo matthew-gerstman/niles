@@ -51,7 +51,7 @@ extension ProposalPlanner {
             case .accessory:
                 return ("rename_accessory", ["accessoryId": .string(entityId), "name": .string(newName)])
             case .trigger:
-                throw PlannerError.invalidInput("Triggers cannot be renamed.")
+                return ("rename_trigger", ["triggerId": .string(entityId), "name": .string(newName)])
             }
         case "delete":
             let entityId = try string("entityId")
@@ -95,6 +95,7 @@ extension ProposalPlanner {
                 )
             }
             var resolvedArguments = raw
+            resolvedArguments.removeValue(forKey: "kind")
             if resolvedTool == "migrate_actions" && resolvedArguments["apply"] == nil {
                 // create(kind: "accessory-migration") means stage the
                 // rewrite — the create verb has no read spelling. The

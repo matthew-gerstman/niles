@@ -14,30 +14,15 @@ public struct HomeGraph: Codable, Sendable, Equatable {
     /// `HMHomeManager.authorizationStatus` — manager-level, not per-home
     /// (there is one grant for the whole app, not one per home).
     public var authorizationStatus: String?
-    /// Niles-local metadata, never HomeKit state: the user-defined device
-    /// aliases the device map renders (spec art_nM0AhJg8, W5). The fake
-    /// keeps them in its graph; the real adapter re-injects the persisted
-    /// table into every snapshot it builds, so one snapshot is one
-    /// consistent view of home + aliases.
-    public var aliases: [DeviceAlias]
 
-    public init(homes: [Home] = [], authorizationStatus: String? = nil, aliases: [DeviceAlias] = []) {
+    public init(homes: [Home] = [], authorizationStatus: String? = nil) {
         self.homes = homes
         self.authorizationStatus = authorizationStatus
-        self.aliases = aliases
     }
 
-    private enum CodingKeys: String, CodingKey {
-        case homes, authorizationStatus, aliases
-    }
-
-    /// Graphs captured before the Niles-local alias layer existed must
-    /// still decode; aliases default to empty.
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        homes = try container.decode([Home].self, forKey: .homes)
-        authorizationStatus = try container.decodeIfPresent(String.self, forKey: .authorizationStatus)
-        aliases = try container.decodeIfPresent([DeviceAlias].self, forKey: .aliases) ?? []
+    public struct ZoneReference: Codable, Equatable, Sendable {
+        public let id: String
+        public let name: String
     }
 
     public struct Home: Codable, Sendable, Equatable {
@@ -53,6 +38,16 @@ public struct HomeGraph: Codable, Sendable, Equatable {
         public var scenes: [Scene]
         public var serviceGroups: [ServiceGroup]
         public var triggers: [Trigger]
+
+        /// A room may belong to several zones in the same home.
+        var zonesByRoom: [String: [ZoneReference]] {
+            var result: [String: [ZoneReference]] = [:]
+            for zone in zones {
+                let ref = ZoneReference(id: zone.id, name: zone.name)
+                for id in zone.roomIds { result[id, default: []].append(ref) }
+            }
+            return result
+        }
 
         public init(
             id: String,
@@ -166,6 +161,7 @@ public struct HomeGraph: Codable, Sendable, Equatable {
         /// W2 selector convention's `service_index`. Nil when the service
         /// exposes no Label Index (most single-service accessories) or the
         /// read could not take one.
+        public var associatedServiceType: String?
         public var serviceIndex: Int?
         public var characteristics: [CharacteristicRef]
 
@@ -174,17 +170,19 @@ public struct HomeGraph: Codable, Sendable, Equatable {
             name: String,
             serviceType: String? = nil,
             serviceIndex: Int? = nil,
+            associatedServiceType: String? = nil,
             characteristics: [CharacteristicRef] = []
         ) {
             self.id = id
             self.name = name
             self.serviceType = serviceType
+            self.associatedServiceType = associatedServiceType
             self.serviceIndex = serviceIndex
             self.characteristics = characteristics
         }
 
         private enum CodingKeys: String, CodingKey {
-            case id, name, serviceType, serviceIndex, characteristics
+            case id, name, serviceType, associatedServiceType, serviceIndex, characteristics
         }
 
         /// Graphs captured before the selector fields existed must still
@@ -194,6 +192,7 @@ public struct HomeGraph: Codable, Sendable, Equatable {
             id = try container.decode(String.self, forKey: .id)
             name = try container.decode(String.self, forKey: .name)
             serviceType = try container.decodeIfPresent(String.self, forKey: .serviceType)
+            associatedServiceType = try container.decodeIfPresent(String.self, forKey: .associatedServiceType)
             serviceIndex = try container.decodeIfPresent(Int.self, forKey: .serviceIndex)
             characteristics = try container.decode([CharacteristicRef].self, forKey: .characteristics)
         }
@@ -214,19 +213,21 @@ public struct HomeGraph: Codable, Sendable, Equatable {
         /// Declared range and units. Nil when the accessory exposes no
         /// metadata.
         public var metadata: CharacteristicMetadata?
+        public var writable: Bool?
 
         public init(
             id: String,
             type: String,
             name: String? = nil,
             valueDescription: String? = nil,
-            metadata: CharacteristicMetadata? = nil
+            metadata: CharacteristicMetadata? = nil, writable: Bool? = nil
         ) {
             self.id = id
             self.type = type
             self.name = name
             self.valueDescription = valueDescription
             self.metadata = metadata
+            self.writable = writable
         }
     }
 
@@ -295,6 +296,9 @@ public struct HomeGraph: Codable, Sendable, Equatable {
         /// When the scene last ran (HomeKit-stamped); nil when never run.
         public var lastExecutionDate: Date?
         public var actions: [SceneAction]
+        public var automationOwned: Bool?
+        public var incomplete: Bool?
+        public var readOnly: Bool { automationOwned == true || incomplete == true }
 
         public init(
             id: String,
@@ -548,6 +552,8 @@ public struct HomeGraph: Codable, Sendable, Equatable {
                 /// Nil when the trigger has none (and on graphs captured
                 /// before the field existed).
                 public var endEvents: [EventRef]?
+                /// Empty means every day. Nil means a legacy snapshot did not record the schedule.
+                public var recurrences: [[String: Int]]?
                 /// True when HomeKit disables the trigger after its first
                 /// fire.
                 public var executeOnce: Bool?
@@ -580,6 +586,7 @@ public struct HomeGraph: Codable, Sendable, Equatable {
                     events: [EventRef],
                     predicate: String?,
                     endEvents: [EventRef]? = nil,
+                    recurrences: [[String: Int]]? = nil,
                     executeOnce: Bool? = nil,
                     presence: Presence? = nil,
                     readable: Bool = false
@@ -587,13 +594,14 @@ public struct HomeGraph: Codable, Sendable, Equatable {
                     self.events = events
                     self.predicate = predicate
                     self.endEvents = endEvents
+                    self.recurrences = recurrences
                     self.executeOnce = executeOnce
                     self.presence = presence
                     self.readable = readable
                 }
 
                 private enum CodingKeys: String, CodingKey {
-                    case events, predicate, endEvents, executeOnce, presence, readable
+                    case events, predicate, endEvents, recurrences, executeOnce, presence, readable
                 }
 
                 /// Graphs captured before the read-coverage fields existed
@@ -605,6 +613,7 @@ public struct HomeGraph: Codable, Sendable, Equatable {
                     events = try container.decode([EventRef].self, forKey: .events)
                     predicate = try container.decodeIfPresent(String.self, forKey: .predicate)
                     endEvents = try container.decodeIfPresent([EventRef].self, forKey: .endEvents)
+                    recurrences = try container.decodeIfPresent([[String: Int]].self, forKey: .recurrences)
                     executeOnce = try container.decodeIfPresent(Bool.self, forKey: .executeOnce)
                     presence = try container.decodeIfPresent(Presence.self, forKey: .presence)
                     readable = try container.decodeIfPresent(Bool.self, forKey: .readable) ?? false
@@ -614,7 +623,7 @@ public struct HomeGraph: Codable, Sendable, Equatable {
                 /// observed, computing `presence` and `readable` honestly.
                 public static func reading(
                     events: [EventRef], endEvents: [EventRef]? = nil,
-                    executeOnce: Bool? = nil, predicate: String?
+                    recurrences: [[String: Int]]? = nil, executeOnce: Bool? = nil, predicate: String?
                 ) -> EventDetail {
                     let all = events + (endEvents ?? [])
                     let knownPredicate: Bool
@@ -628,6 +637,7 @@ public struct HomeGraph: Codable, Sendable, Equatable {
                         events: events,
                         predicate: predicate,
                         endEvents: endEvents,
+                        recurrences: recurrences,
                         executeOnce: executeOnce,
                         presence: knownPredicate ? structuredPresence(from: all) : nil,
                         readable: isReadable(events: events, endEvents: endEvents, predicate: predicate)
@@ -658,8 +668,9 @@ public struct HomeGraph: Codable, Sendable, Equatable {
                         // W3: stateful programmable-switch presses.
                         TriggerEventSpec.programmableSwitchKind,
                     ]
+                    guard !events.isEmpty else { return false }
                     let all = events + (endEvents ?? [])
-                    guard all.allSatisfy({ knownKinds.contains($0.type) }) else { return false }
+                    guard all.allSatisfy({ knownKinds.contains($0.type) && $0.presenceUsers != "customUsers" }) else { return false }
                     guard let predicate else { return true }
                     return TriggerPredicateDescription.isExplained(description: predicate, events: all)
                 }
@@ -702,6 +713,9 @@ public struct HomeGraph: Codable, Sendable, Equatable {
     }
 
     public struct EventRef: Codable, Sendable, Equatable {
+        public var presenceUsers: String?
+        public var eventId: String?
+        public var serviceId: String?
         /// Which `HMEvent` kind fired this ("characteristic", "presence",
         /// "significantTime", "duration").
         public var type: String
@@ -730,8 +744,10 @@ public struct HomeGraph: Codable, Sendable, Equatable {
             accessoryId: String? = nil,
             op: String? = nil,
             offsetMinutes: Int? = nil,
-            serviceIndex: Int? = nil
+            serviceIndex: Int? = nil,
+            serviceId: String? = nil
         ) {
+            self.serviceId = serviceId
             self.type = type
             self.characteristicType = characteristicType
             self.valueDescription = valueDescription

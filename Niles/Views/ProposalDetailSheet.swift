@@ -287,7 +287,6 @@ private let fourOpBatchFixture = NilesProposal(
         ProposalDiffLine(.note, "— Operation 1 of 4: Create scene “QA Design Round Scene” —"),
         ProposalDiffLine(.add, "Scene “QA Design Round Scene” · created with 1 action"),
         ProposalDiffLine(.add, "Living Room Accent Lights: Power State → 1"),
-        ProposalDiffLine(.note, "⚠ To run this scene later, use execute_scene after approval."),
         ProposalDiffLine(.note, "— Operation 2 of 4: Set “Living Room Accent Lights” Brightness to 50 —"),
         ProposalDiffLine(.add, "Living Room Accent Lights: Brightness 73 → 50"),
         ProposalDiffLine(.note, "⚠ Device-immediate — the value applies to the device the moment this is approved."),

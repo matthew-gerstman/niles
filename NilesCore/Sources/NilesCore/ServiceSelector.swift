@@ -1,18 +1,8 @@
 import Foundation
 
-/// The service selector convention (spec art_nM0AhJg8, W2): one gang of a
-/// multi-gang accessory is addressed by `service_index` (1-based
-/// ServiceLabelIndex), `service_id`, or `service_name` — never collapsed to
-/// "whatever matched first".
-///
-/// The rule is pure and shared by both resolution sites — the planner (over
-/// the home graph, at staging) and the device resolver (over the device
-/// view, at execution) — so a proposal that passes staging must execute,
-/// and one that fails staging fails everywhere (the `valueViolation`
-/// pattern). HomeClaw's hardening rules are adopted verbatim: with a
-/// selector, resolve to exactly that service or fail listing every
-/// candidate; without one on an ambiguous property, keep the first-match
-/// behavior but name every candidate so the warning can reach the card.
+/// A service as seen by both the planner and the device resolver. A selector
+/// must resolve to exactly one channel. An omitted selector is allowed only
+/// when a single service carries the requested characteristic.
 public struct ServiceCandidate: Sendable, Equatable {
     public struct Characteristic: Sendable, Equatable {
         /// The HomeKit characteristic type string (a UUID in live data).
@@ -55,8 +45,7 @@ public struct ServiceCandidate: Sendable, Equatable {
     /// `DeviceWriteResolver.characteristicMatches` runs.
     public func carries(_ wanted: String) -> Bool {
         characteristics.contains {
-            $0.type.caseInsensitiveCompare(wanted) == .orderedSame
-                || $0.name.map { $0.caseInsensitiveCompare(wanted) == .orderedSame } == true
+            ServiceSelectorRule.matches(type: $0.type, name: $0.name, wanted: wanted)
         }
     }
 
@@ -78,10 +67,7 @@ public struct ServiceCandidate: Sendable, Equatable {
 
 /// The outcome of applying the selector rule to one target.
 public enum ServiceSelection: Sendable, Equatable {
-    /// One service resolved. `ambiguityCandidates` is non-empty when no
-    /// selector was given but several services carry the characteristic —
-    /// the first-match behavior is kept, and the caller emits the
-    /// warning naming every candidate.
+    /// One service resolved. Keep the optional payload for source compatibility.
     case resolved(ServiceCandidate, ambiguityCandidates: [ServiceCandidate]?)
     /// A selector was given but several services match it and carry the
     /// characteristic — refuse, listing every candidate. Never a silent
@@ -96,6 +82,14 @@ public enum ServiceSelection: Sendable, Equatable {
 }
 
 public enum ServiceSelectorRule {
+    /// HomeKit localizes "Power State". Agents also use the standard HAP name "On".
+    static func matches(type: String, name: String?, wanted: String) -> Bool {
+        type.caseInsensitiveCompare(wanted) == .orderedSame ||
+        name?.caseInsensitiveCompare(wanted) == .orderedSame ||
+        (wanted.caseInsensitiveCompare("On") == .orderedSame &&
+         type.caseInsensitiveCompare("00000025-0000-1000-8000-0026BB765291") == .orderedSame)
+    }
+
     /// HomeKit's ServiceLabelIndex characteristic type — where a gang's
     /// 1-based index lives (confirmed on the Syracuse home's Hue dimmer:
     /// twelve identically-named stateless-programmable-switch services
@@ -193,9 +187,7 @@ public enum ServiceSelectorRule {
             case 1:
                 return .resolved(carrying[0], ambiguityCandidates: nil)
             default:
-                // Current behavior kept — the first carrier is targeted —
-                // with every candidate named so the card can warn.
-                return .resolved(carrying[0], ambiguityCandidates: carrying)
+                return .ambiguous(carrying)
             }
         }
     }
@@ -211,5 +203,37 @@ public enum ServiceSelectorRule {
         }
         return "No service with service_index \(wanted). Available indices: "
             + indices.map(String.init).joined(separator: ", ") + "."
+    }
+}
+
+extension HomeGraph.Accessory {
+    func selectedService(_ characteristic: String, service: String?, index: Int?) -> ServiceCandidate? {
+        let selection = ServiceSelectorRule.select(service: service, serviceIndex: index,
+            characteristic: characteristic, in: ServiceSelectorRule.candidates(from: self))
+        guard case .resolved(let selected, nil) = selection else { return nil }
+        return selected
+    }
+
+    /// A physical label index is preferable. For equally named services without
+    /// one, use the shortest unique ID prefix shared with the device map.
+    func reviewLabel(serviceID: String) -> String {
+        guard let service = services.first(where: { $0.id == serviceID }) else { return name }
+        if let index = service.serviceIndex, services.filter({ $0.serviceIndex == index }).count == 1 {
+            return "\(name) (switch \(index))"
+        }
+        let peers = services.filter { $0.name.caseInsensitiveCompare(service.name) == .orderedSame }
+        let base = service.name.isEmpty || service.name == name ? name : "\(name) · \(service.name)"
+        guard peers.count > 1 else { return base }
+        var length = 6
+        while length < serviceID.count && peers.contains(where: {
+            $0.id != serviceID && $0.id.prefix(length) == serviceID.prefix(length)
+        }) { length += 1 }
+        return "\(base) · \(serviceID.prefix(length))"
+    }
+
+    func reviewTarget(_ characteristic: String, service: String?, index: Int?) -> String {
+        guard let selected = selectedService(characteristic, service: service, index: index) else { return name }
+        let carriers = ServiceSelectorRule.candidates(from: self).filter { $0.carries(characteristic) }
+        return carriers.count > 1 || selected.serviceIndex != nil ? reviewLabel(serviceID: selected.id) : name
     }
 }

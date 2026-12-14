@@ -43,16 +43,7 @@ public struct ReadToolRegistry: Sendable {
 
     /// The names `call` answers.
     public var toolNames: Set<String> {
-        // get_rooms is special-cased in call() — its optional filters don't
-        // fit the projection table — but it is a served read tool, and the
-        // dispatcher routes by name. search and get_details are dispatched
-        // in call() the same way: their optional arguments do not fit the
-        // no-argument projection table.
-        var names = Set(Self.projections.keys)
-        names.insert("get_rooms")
-        names.insert("search")
-        names.insert("get_details")
-        return names
+        Set(tools.map(\.name))
     }
 
     /// The full registry tool definitions — the source of truth the agent
@@ -67,9 +58,23 @@ public struct ReadToolRegistry: Sendable {
             if name == "get_events" {
                 // The event log does not read the home graph — answer
                 // before the snapshot call.
-                return try await Self.events(arguments: arguments, eventStore: eventStore)
+                return await Self.events(arguments: arguments, eventStore: eventStore)
             }
-            let graph = try await service.snapshot()
+            let graph: HomeGraph
+            switch name {
+            case "search", "get_homes", "get_zones", "get_scenes", "get_service_groups", "get_triggers":
+                graph = try await service.configuration()
+            case "get_details":
+                if arguments?["kind"]?.stringValue == "accessory", let id = arguments?["id"]?.stringValue {
+                    graph = try await service.snapshot(accessoryIDs: [id])
+                } else {
+                    graph = try await service.configuration()
+                }
+            case "get_device_map":
+                graph = try await service.configuration()
+            default:
+                graph = try await service.snapshot()
+            }
             if name == "search" {
                 guard let query = arguments?["query"]?.stringValue, !query.isEmpty else {
                     return Self.errorResult(
@@ -142,6 +147,9 @@ public struct ReadToolRegistry: Sendable {
             inputSchema: .object([
                 "type": .string("object"),
                 "properties": .object([
+                    "homeId": .object(["type": .string("string"), "description": .string("Only this home.")]),
+                    "roomId": .object(["type": .string("string"), "description": .string("Only devices in this room.")]),
+                    "category": .object(["type": .string("string"), "description": .string("Only devices of this category, e.g. lightbulb.")]),
                     "query": .object([
                         "type": .string("string"),
                         "description": .string(NilesAgentSurface.queryDescription),
@@ -275,22 +283,26 @@ public struct ReadToolRegistry: Sendable {
         Tool(
             name: "get_device_map",
             description:
-                "The whole home as ONE compact map (spec W5): every home → rooms (with zone membership) → accessories → services with semantic displayAs categories and channels (characteristic types and current values), plus each accessory's user-defined aliases (set with set_alias). "
-                + "The read to steer writes by: resolve what to aim at here, then stage with the write tools.",
+                "Inventory of homes, rooms with all their zones, devices, service IDs, label indexes, display types and channels. Read get_details for one accessory to request current values.",
             inputSchema: emptyObjectSchema,
             annotations: Tool.Annotations(readOnlyHint: true)
         ),
     ]
 
-    /// The event log's honesty line, stated in the listing and repeated on
-    /// every result: capture is foreground-only, and gaps say so.
-    static let getEventsDescription =
-        "Read the home event log — what the HOUSE did (not proposals): characteristic changes, accessory reachability flips, and scene executions, newest first, with timestamps. Filter by accessoryId, type, and since. Capture is FOREGROUND-ONLY: events are recorded only while Niles is open and in the foreground, so periods without capture appear as explicit \"gap\" entries in the log — a gap means unobserved time, never a quiet home. Webhook configuration (where these events can be delivered) is a staged write: create_webhook."
+    // Only the phone compares scene timestamps between snapshots. The
+    // Mac subscribes to accessory value and reachability callbacks.
+    #if targetEnvironment(macCatalyst)
     static let eventTypeValues = [
         HomeEvent.Kind.characteristicChange.rawValue,
         HomeEvent.Kind.reachability.rawValue,
-        HomeEvent.Kind.sceneExecution.rawValue,
     ]
+    static let captureDescription = "Niles records accessory changes and reachability while open. A gap marks unobserved time."
+    #else
+    static let eventTypeValues = HomeEvent.Kind.allCases.map(\.rawValue)
+    static let captureDescription = "Foreground-only on iPhone. A gap marks unobserved time."
+    #endif
+    static let getEventsDescription =
+        "Read observed home events, newest first. Filter by accessoryId, type and since. " + captureDescription
 
     private static let emptyObjectSchema: Value = .object([
         "type": .string("object"),
@@ -301,7 +313,7 @@ public struct ReadToolRegistry: Sendable {
     /// v9 agent catalog, carried so both projections say the same thing
     /// about the same tool (the MCP server lists it verbatim).
     static let searchDescription =
-        "Find objects across the home: rooms, zones, scenes, accessory groups, triggers, and accessories. Queries may be multi-word — every word must match, so prefer simple terms or a room name (e.g. \"office lights\"). Accessories also match their owning room's name and their service type (lights, fans, locks, thermostats, speakers, TVs, cameras, doorbells, garage doors, sensors, switches, outlets). When several match, ask which one they mean. Long result lists paginate: pass cursor from the previous nextCursor until it is absent; limit (default 100) tunes the page size."
+        "Find objects across the home: rooms, zones, scenes, service groups, triggers, and accessories. Queries may be multi-word — every word must match, so prefer simple terms or a room name (e.g. \"office lights\"). Accessories also match their owning room's name and their service type (lights, fans, locks, thermostats, speakers, TVs, cameras, doorbells, garage doors, sensors, switches, outlets). When several match, ask which one they mean. Long result lists paginate: pass cursor from the previous nextCursor until it is absent; limit (default 100) tunes the page size."
     static let getDetailsDescription =
         "Read home state. No arguments: a lean whole-home summary — homes with counts, rooms with accessory names, zones, scenes as action counts, groups, and triggers, without characteristics. With kind and id: one object in full, including its characteristics. Deep list reads paginate: pass cursor from the previous nextCursor until it is absent; limit (default 100) tunes the page size."
 
@@ -358,11 +370,13 @@ public struct ReadToolRegistry: Sendable {
 
     /// All search hits for `query`, in stable graph order — the list
     /// `search` pages over.
-    private static func searchHits(_ graph: HomeGraph, query: String) -> [SearchHit] {
+    private static func searchHits(_ graph: HomeGraph, query: String, homeId: String?, roomId: String?, category: String?) -> [SearchHit] {
         let terms = NilesAgentSurface.searchTerms(query)
         var hits: [SearchHit] = []
-        func add(_ hit: SearchHit) { hits.append(hit) }
-        for home in graph.homes {
+        func add(_ hit: SearchHit) {
+            if hit.kind == "accessory" || (roomId == nil && category == nil) { hits.append(hit) }
+        }
+        for home in graph.homes where homeId == nil || home.id == homeId {
             for room in home.rooms where NilesAgentSurface.nameMatches(terms, name: room.name) {
                 add(SearchHit(
                     kind: "room", id: room.id, name: room.name, homeId: home.id, homeName: home.name,
@@ -393,14 +407,18 @@ public struct ReadToolRegistry: Sendable {
                     context: trigger.isEnabled ? "enabled automation" : "disabled automation"
                 ))
             }
-            for room in home.rooms {
-                for accessory in room.accessories
-                where NilesAgentSurface.accessoryMatches(
-                    terms,
-                    name: accessory.name,
-                    roomName: room.name,
-                    serviceTypes: accessory.services.compactMap(\.serviceType)
-                ) {
+            for room in home.rooms where roomId == nil || room.id == roomId {
+                for accessory in room.accessories {
+                    if let category {
+                        let raw = accessory.category?.lowercased()
+                        guard raw == category.lowercased() || raw?.split(separator: ".").last.map(String.init) == category.lowercased() else { continue }
+                    }
+                    guard NilesAgentSurface.accessoryMatches(
+                        terms,
+                        name: accessory.name,
+                        roomName: room.name,
+                        serviceTypes: accessory.services.compactMap(\.serviceType)
+                    ) else { continue }
                     add(SearchHit(
                         kind: "accessory", id: accessory.id, name: accessory.name,
                         homeId: home.id, homeName: home.name,
@@ -416,11 +434,15 @@ public struct ReadToolRegistry: Sendable {
     private static func searchResult(
         _ graph: HomeGraph, query: String, arguments: [String: Value]?, limit: Int
     ) -> CallTool.Result {
-        Self.pagedResult(
-            plainUnits(searchHits(graph, query: query)),
+        let home = arguments?["homeId"]?.stringValue
+        let room = arguments?["roomId"]?.stringValue
+        let category = arguments?["category"]?.stringValue
+        let anchor = [query, home, room, category].compactMap { $0 }.joined(separator: "\u{1f}")
+        return Self.pagedResult(
+            plainUnits(searchHits(graph, query: query, homeId: home, roomId: room, category: category)),
             arguments: arguments,
             tool: "search",
-            anchorId: query,
+            anchorId: anchor,
             listPath: "results",
             limit: limit
         ) { slice, nextCursor, note in
@@ -477,10 +499,22 @@ public struct ReadToolRegistry: Sendable {
             var rooms: [NameRef]
         }
 
+        // Only the rooms array is paged. Repeating other lists makes an
+        // agent concatenating pages see duplicate scenes and automations.
+        var roomsOnly: Self {
+            var page = self
+            page.zones = []
+            page.serviceGroups = []
+            page.scenes = []
+            page.triggers = []
+            return page
+        }
+
         struct SceneLine: Codable, Sendable, Equatable {
             var id: String
             var name: String
             var actions: Int
+            var readOnly: Bool?
         }
 
         struct GroupLine: Codable, Sendable, Equatable {
@@ -540,7 +574,7 @@ public struct ReadToolRegistry: Sendable {
                 )
             }
             self.scenes = home.scenes.map {
-                SceneLine(id: $0.id, name: $0.name, actions: $0.actions.count)
+                SceneLine(id: $0.id, name: $0.name, actions: $0.actions.count, readOnly: $0.readOnly ? true : nil)
             }
             self.serviceGroups = home.serviceGroups.map {
                 GroupLine(
@@ -638,7 +672,7 @@ public struct ReadToolRegistry: Sendable {
             plainUnits(primary.rooms), arguments: arguments,
             tool: "get_details", anchorId: "summary", listPath: "rooms", limit: limit
         ) { slice, nextCursor, note in
-            var paged = summaries
+            var paged = arguments?["cursor"] == nil ? summaries : [primary.roomsOnly]
             paged[0].rooms = slice
             return SummaryProjection(
                 homes: paged, authorizationStatus: graph.authorizationStatus,
@@ -665,7 +699,7 @@ public struct ReadToolRegistry: Sendable {
                     plainUnits(overview.rooms), arguments: arguments,
                     tool: "get_details", anchorId: anchorId, listPath: "rooms", limit: limit
                 ) { slice, nextCursor, note in
-                    var paged = overview
+                    var paged = arguments?["cursor"] == nil ? overview : overview.roomsOnly
                     paged.rooms = slice
                     return Self.FullObject(
                         kind: kind.rawValue, id: id, nextCursor: nextCursor, note: note,
@@ -674,7 +708,7 @@ public struct ReadToolRegistry: Sendable {
                 }
             }
             if let room = home.rooms.first(where: { $0.id == id }), kind == .room {
-                let zone = home.zones.first { $0.roomIds.contains(room.id) }
+                let zones = home.zonesByRoom[room.id] ?? []
                 return Self.pagedResult(
                     room.accessories.flatMap { accessoryUnits($0) }, arguments: arguments,
                     tool: "get_details", anchorId: anchorId, listPath: "accessories", limit: limit
@@ -683,7 +717,7 @@ public struct ReadToolRegistry: Sendable {
                         kind: kind.rawValue, id: id, nextCursor: nextCursor, note: note,
                         object: RoomSummary(
                             id: room.id, homeId: home.id, homeName: home.name, name: room.name,
-                            zoneId: zone?.id, zoneName: zone?.name,
+                            zones: zones,
                             accessories: slice
                         )
                     )
@@ -741,7 +775,8 @@ public struct ReadToolRegistry: Sendable {
                         object: SceneSummary(
                             id: scene.id, homeId: home.id, homeName: home.name, name: scene.name,
                             type: scene.type, lastExecutionDate: scene.lastExecutionDate,
-                            actions: slice
+                            actions: slice, automationOwned: scene.automationOwned,
+                            incomplete: scene.incomplete, readOnly: scene.readOnly
                         )
                     )
                 }
@@ -772,7 +807,7 @@ public struct ReadToolRegistry: Sendable {
                         activationStateName: trigger.triggerActivationState.map {
                             HomeManagerHomeKitService.activationStateDescription(rawValue: $0)
                         },
-                        detail: trigger.detail
+                        detail: trigger.detail, linkedSceneIds: trigger.linkedSceneIds
                     ),
                     hint: "A trigger read has no list to paginate."
                 )
@@ -872,7 +907,7 @@ public struct ReadToolRegistry: Sendable {
         }
         var kind: HomeEvent.Kind?
         if let raw = arguments?["type"]?.stringValue {
-            guard let parsed = HomeEvent.Kind(rawValue: raw) else {
+            guard eventTypeValues.contains(raw), let parsed = HomeEvent.Kind(rawValue: raw) else {
                 return errorResult(
                     "Invalid arguments: type must be one of \(eventTypeValues.joined(separator: ", "))."
                 )
@@ -898,7 +933,7 @@ public struct ReadToolRegistry: Sendable {
             limit: limit
         )
         let view = EventsView(
-            capture: "Foreground-only: periods without capture appear as \"gap\" entries — unobserved time, not a quiet home.",
+            capture: captureDescription,
             entries: queried.map { entry in
                 switch entry {
                 case .event(let event):
@@ -1075,7 +1110,7 @@ public struct ReadToolRegistry: Sendable {
         func withAccessories(_ accessories: [HomeGraph.Accessory]) -> RoomSummary<HomeGraph.Accessory> {
             RoomSummary(
                 id: room.id, homeId: room.homeId, homeName: room.homeName, name: room.name,
-                zoneId: room.zoneId, zoneName: room.zoneName, accessories: accessories
+                zones: room.zones, accessories: accessories
             )
         }
         guard !unitFits(room) else { return [PageUnit(item: room, note: nil)] }
@@ -1272,9 +1307,23 @@ public struct ReadToolRegistry: Sendable {
         var homeId: String
         var homeName: String
         var name: String
-        var zoneId: String?
-        var zoneName: String?
+        let zones: [HomeGraph.ZoneReference]
+        // Keep the singular fields for older readers of single-zone rooms.
+        let zoneId: String?
+        let zoneName: String?
         var accessories: [Accessory]
+
+        init(id: String, homeId: String, homeName: String, name: String,
+             zones: [HomeGraph.ZoneReference], accessories: [Accessory]) {
+            self.id = id
+            self.homeId = homeId
+            self.homeName = homeName
+            self.name = name
+            self.zones = zones
+            zoneId = zones.count == 1 ? zones[0].id : nil
+            zoneName = zones.count == 1 ? zones[0].name : nil
+            self.accessories = accessories
+        }
     }
 
     /// The lean accessory shape: names and ids only. The default `get_rooms`
@@ -1315,6 +1364,9 @@ public struct ReadToolRegistry: Sendable {
         /// When the scene last ran; nil when never run.
         var lastExecutionDate: Date?
         var actions: [HomeGraph.SceneAction]
+        var automationOwned: Bool?
+        var incomplete: Bool?
+        var readOnly: Bool?
     }
 
     /// The note a group read carries when HomeKit reports no member
@@ -1364,6 +1416,7 @@ public struct ReadToolRegistry: Sendable {
         /// Human-readable form of `triggerActivationState`; nil likewise.
         var activationStateName: String?
         var detail: HomeGraph.Trigger.Detail
+        var linkedSceneIds: [String]
     }
 
     private static func homesView(_ graph: HomeGraph) -> HomesProjection {
@@ -1396,7 +1449,7 @@ public struct ReadToolRegistry: Sendable {
             rooms: Self.filteredRooms(graph, roomId: roomId, accessoryId: accessoryId).map { entry in
                 RoomSummary(
                     id: entry.room.id, homeId: entry.homeId, homeName: entry.homeName,
-                    name: entry.room.name, zoneId: entry.zone?.id, zoneName: entry.zone?.name,
+                    name: entry.room.name, zones: entry.zones,
                     accessories: entry.room.accessories.map { AccessoryRef(id: $0.id, name: $0.name) }
                 )
             },
@@ -1404,31 +1457,28 @@ public struct ReadToolRegistry: Sendable {
         )
     }
 
-    /// One matching room with its home identity and zone — the item source
+    /// One matching room with its home identity and zones — the item source
     /// for both `get_rooms` depths.
     struct RoomEntry: Sendable {
         var room: HomeGraph.Room
-        var zone: HomeGraph.Zone?
+        var zones: [HomeGraph.ZoneReference]
         var homeId: String
         var homeName: String
     }
 
     /// The graph's rooms matching the optional filters, with each room's
-    /// zone, in stable graph order.
+    /// zones, in stable graph order.
     private static func filteredRooms(
         _ graph: HomeGraph, roomId: String?, accessoryId: String?
     ) -> [RoomEntry] {
         graph.homes.flatMap { home in
-            let zoneByRoomId = Dictionary(
-                home.zones.flatMap { zone in zone.roomIds.map { ($0, zone) } },
-                uniquingKeysWith: { first, _ in first }
-            )
+            let zonesByRoom = home.zonesByRoom
             return home.rooms
                 .filter { roomId == nil || $0.id == roomId }
                 .filter { accessoryId == nil || $0.accessories.contains { $0.id == accessoryId } }
                 .map { room in
                     RoomEntry(
-                        room: room, zone: zoneByRoomId[room.id],
+                        room: room, zones: zonesByRoom[room.id] ?? [],
                         homeId: home.id, homeName: home.name
                     )
                 }
@@ -1448,7 +1498,7 @@ public struct ReadToolRegistry: Sendable {
         let rooms = Self.filteredRooms(graph, roomId: roomId, accessoryId: accessoryId).map { entry in
             RoomSummary(
                 id: entry.room.id, homeId: entry.homeId, homeName: entry.homeName,
-                name: entry.room.name, zoneId: entry.zone?.id, zoneName: entry.zone?.name,
+                name: entry.room.name, zones: entry.zones,
                 accessories: entry.room.accessories
             )
         }
@@ -1490,7 +1540,8 @@ public struct ReadToolRegistry: Sendable {
                     name: scene.name,
                     type: scene.type,
                     lastExecutionDate: scene.lastExecutionDate,
-                    actions: scene.actions
+                    actions: scene.actions, automationOwned: scene.automationOwned,
+                    incomplete: scene.incomplete, readOnly: scene.readOnly
                 )
             }
         })
@@ -1524,7 +1575,7 @@ public struct ReadToolRegistry: Sendable {
                     activationStateName: trigger.triggerActivationState.map {
                         HomeManagerHomeKitService.activationStateDescription(rawValue: $0)
                     },
-                    detail: trigger.detail
+                    detail: trigger.detail, linkedSceneIds: trigger.linkedSceneIds
                 )
             }
         })

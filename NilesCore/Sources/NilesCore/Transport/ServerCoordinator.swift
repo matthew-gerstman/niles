@@ -28,6 +28,7 @@ public final class ServerCoordinator {
     public private(set) var status: Status = .stopped
 
     private let port: UInt16
+    private var maintenance: Task<Void, Never>?
     private let scope: Scope
     private let tokenStore: any TokenStoring
     private var server: LANServer?
@@ -62,7 +63,8 @@ public final class ServerCoordinator {
         self.tokenStore = tokenStore
         self.pairingCodes = pairingCodes
         self.proposalStore = homeKitService.map {
-            ProposalStore(homeKit: $0, persistence: proposalStoreFile, eventStore: eventStore, webhookTokens: webhookTokens)
+            ProposalStore(homeKit: $0, persistence: proposalStoreFile, eventStore: eventStore, webhookTokens: webhookTokens,
+                          configurationOnly: scope == .thisDeviceOnly)
         }
     }
 
@@ -124,9 +126,9 @@ public final class ServerCoordinator {
                 }
             } else if let proposalStore {
                 gateway = MCPGateway(
-                    serverFactory: NilesServerFactory.makeFactory(store: proposalStore),
+                    serverFactory: NilesServerFactory.makeFactory(store: proposalStore, local: true),
                     validationPipeline: MCPGateway.defaultValidationPipeline,
-                    auth: nil,
+                    auth: LocalAccess(port: port),
                     tokenIdentity: nil
                 )
             } else {
@@ -151,6 +153,19 @@ public final class ServerCoordinator {
             self.server = server
             self.gateway = gateway
             status = .running(port: port)
+            if scope == .thisDeviceOnly {
+                maintenance = Task { [weak self] in
+                    while !Task.isCancelled {
+                        do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                        if case .failed(let reason) = await server.state {
+                            await self?.stop()
+                            self?.status = .failed(reason)
+                            return
+                        }
+                        await gateway.expireIdleSessions()
+                    }
+                }
+            }
         } catch {
             status = .failed(String(describing: error))
         }
@@ -158,6 +173,7 @@ public final class ServerCoordinator {
 
     /// Stops serving, closes all connections, and tears down sessions. Idempotent.
     public func stop() async {
+        maintenance?.cancel()
         guard let server else { return }
         self.server = nil
         gateway = nil

@@ -1,228 +1,290 @@
-#if os(macOS) || targetEnvironment(macCatalyst)
-import AppKit
-import SwiftUI
 import UIKit
 import NilesCore
+import UserNotifications
 
-/// The W6 menubar app (spec art_nM0AhJg8): the approval queue in the menu
-/// bar. The status item and popover are owned by a macOS-only AppKit bundle
-/// (`NilesMenubarBridge`, loaded at runtime from `Contents/PlugIns`); this
-/// host hands it the SwiftUI queue view over the same `LiveNilesStore` the
-/// phone uses — it stages nothing on its own and applies nothing without
-/// approval; every decision routes through the proposal pipeline.
-///
-/// This target builds ONLY for Mac Catalyst (`SUPPORTS_MACCATALYST` in
-/// project.yml; build with
-/// `-destination 'platform=macOS,variant=Mac Catalyst'`).
-///
-/// Platform shape (each constraint verified this build, Dec 10 spike):
-/// - Catalyst apps run the **UIKit** lifecycle — `NSApplication`, its
-///   `shared` instance, `setActivationPolicy`, and AppKit app delegates are
-///   unavailable under macabi. Entry is `UIApplicationMain` with a
-///   `UIApplicationDelegate` (the Dec 10 spike's verified combination).
-/// - `MenuBarExtra` / `.menuBarExtraStyle` are macOS-13-only SwiftUI scenes
-///   and inherit their iOS unavailability — not usable under Catalyst.
-/// - The AppKit **menu-bar widgets** (`NSStatusBar`, `NSStatusItem`,
-///   `NSPopover`) are `API_UNAVAILABLE(ios)` too, and Catalyst has no UIKit
-///   equivalent — its `UIMenuBuilder` only fills an app menu, which an
-///   `LSUIElement` app does not have. The established, shipping pattern
-///   (Outline, ESPDeck) is a native macOS AppKit bundle under
-///   `Contents/PlugIns`, loaded at runtime, owning the status item; the
-///   Catalyst host cannot LINK it (macOS vs macabi binaries) but can load
-///   and message it by ObjC class name.
-/// - `#if os(macOS)` alone is FALSE under Catalyst — platform guards here
-///   must include `targetEnvironment(macCatalyst)` or `@main` compiles away
-///   and the link fails with undefined `_main`.
-///
-/// No scene manifest in Info.plist + legacy `UIApplicationMain` launch means
-/// UIKit never creates a window; `LSUIElement` keeps it out of the Dock.
-///
-/// Provisioning rides the existing `com.gerstman.niles` App ID with the
-/// HomeKit entitlement (the Dec 10 Catalyst spike's verified combination).
 @main
-final class NilesMenubarApp: NSObject, UIApplicationDelegate {
+@MainActor
+final class NilesMenubarApp: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     static func main() {
-        UIApplicationMain(
-            CommandLine.argc,
-            CommandLine.unsafeArgv,
-            NSStringFromClass(UIApplication.self),
-            NSStringFromClass(NilesMenubarApp.self)
-        )
+        UIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv,
+                          NSStringFromClass(UIApplication.self), NSStringFromClass(Self.self))
     }
 
-    /// The composition root is a `@MainActor`-isolated `@Observable` store;
-    /// UIApplicationDelegate callbacks run on the main thread, so main-actor
-    /// isolation is satisfied everywhere the store is touched.
-    @MainActor private static let store: LiveNilesStore = MenubarEnvironment.shared
-
-    private var launchTask: Task<Void, Never>?
-    /// The AppKit bundle's `StatusItemController`, untyped at compile time —
-    /// the host never links its symbols, it only `NSObjectProtocol`-messages
-    /// the instance the bundle hands back.
+    private let environment = MenubarEnvironment()
     private var bridge: NSObject?
-    private var bridgeDelegate: BridgeDelegate?
+    private var inbox = Inbox()
+    private var known = Set<String>()
+    private var expiry: Task<Void, Never>?
+    private var generation = 0
+    private var decisionDates: [String: Date] = [:]
+    private var starting = false
+    private let notificationsKey = "notifyOnRequest"
 
-    func application(
-        _ application: UIApplication,
-        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
-    ) -> Bool {
-        Task { @MainActor in
-            // Launch handoff: device-only serving follows the popover
-            // toggle alone — no scene phase (a windowless LSUIElement app's
-            // scene drops inactive immediately), no LAN consent sheet (the
-            // loopback binding is the trust surface). The toggle remains
-            // the consent surface and kill switch on the Mac.
-            launchTask = Task { @MainActor in
-                await Self.store.startServingForMenubar()
-            }
-            setUpBridge()
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        let url = Bundle.main.builtInPlugInsURL?.appendingPathComponent("NilesMenubarBridge.bundle")
+        guard let url, let bundle = Bundle(url: url), bundle.load(),
+              let type = bundle.classNamed("StatusItemController") as? NSObject.Type else {
+            NSLog("Niles could not load its menu bar. Local access remains closed.")
+            return false
+        }
+        let controller = type.init()
+        bridge = controller
+        let start = NSSelectorFromString("startWithDelegate:")
+        guard controller.responds(to: start), controller.responds(to: NSSelectorFromString("render:")) else { return false }
+        controller.perform(start, with: self)
+        UNUserNotificationCenter.current().delegate = self
+        inbox.notifications = !environment.isFixture && UserDefaults.standard.bool(forKey: notificationsKey)
+        let skill = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/Skills/niles/SKILL.md")
+        inbox.prompt = "Read the Niles skill at “\(skill.path)” and use its bundled command to check my Apple Home. I’ll review changes in Niles."
+        render()
+        Task {
+            known = Set(await environment.store.allProposals().map(\.id))
+            observeStatus()
+            await startHost()
+            for await _ in environment.store.changes { await refresh() }
         }
         return true
     }
 
-    func applicationWillTerminate(_ application: UIApplication) {
-        launchTask?.cancel()
-    }
-
-    // MARK: - Scene lifecycle (Catalyst UIKit demands it)
-
-    func application(
-        _ application: UIApplication,
-        configurationForConnecting connectingSceneSession: UISceneSession,
-        options: UIScene.ConnectionOptions
-    ) -> UISceneConfiguration {
-        let config = UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
+    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let config = UISceneConfiguration(name: nil, sessionRole: session.role)
         config.delegateClass = NilesMenubarSceneDelegate.self
         return config
     }
 
-    // MARK: - AppKit bridge bundle
-
-    /// Loads `NilesMenubarBridge.bundle` from `Contents/PlugIns`, finds its
-    /// `StatusItemController` class, and hands it the popover's SwiftUI
-    /// content plus the current queue count. Missing bundle or class means
-    /// no menu-bar item: reported in the log, never a crash — the app is an
-    /// approval surface, and a degraded surface beats a dead process.
-    @MainActor
-    private func setUpBridge() {
-        Self.sharedHost = self
-        let pluginsURL = Bundle.main.bundleURL
-            .appendingPathComponent("Contents/PlugIns")
-            .appendingPathComponent("NilesMenubarBridge.bundle")
-        guard
-            let bundle = Bundle(url: pluginsURL),
-            bundle.load(),
-            let cls = bundle.classNamed("StatusItemController") as? NSObject.Type
-        else {
-            Self.store.logger.error("NilesMenubarBridge bundle missing or unloadable — no menu-bar item")
-            return
-        }
-        let controller = cls.init()
-        bridge = controller
-        let delegate = BridgeDelegate()
-        bridgeDelegate = delegate
-        // The bridge renders snapshots (plain values only) and calls back
-        // into BridgeDelegate — a UIHostingController cannot cross the
-        // bundle boundary (see StatusItemController's header).
-        let setDelegate = NSSelectorFromString("setDelegate:")
-        if controller.responds(to: setDelegate) {
-            controller.perform(setDelegate, with: delegate)
-        }
-        let start = NSSelectorFromString("start")
-        if controller.responds(to: start) {
-            controller.perform(start)
-        }
-        observeQueue()
-        pushSnapshot()
-        pushCount()
-    }
-
-    /// The bridge's decision handler: routes every popover button through
-    /// the same store calls the original SwiftUI view made, then re-pushes
-    /// the snapshot. Called on the main thread (AppKit action context).
-    @MainActor
-    private final class BridgeDelegate: NSObject {
-        @objc func nilesApprove(_ rawID: NSString) {
-            NilesMenubarApp.store.queue.approve(rawID as String)
-            pushAfterDecision()
-        }
-
-        @objc func nilesDeny(_ rawID: NSString) {
-            NilesMenubarApp.store.queue.deny(rawID as String)
-            pushAfterDecision()
-        }
-
-        @objc func nilesUndo(_ rawID: NSString) {
-            NilesMenubarApp.store.queue.undo(rawID as String)
-            pushAfterDecision()
-        }
-
-        @objc func nilesApproveAll() {
-            NilesMenubarApp.store.queue.approveAll()
-            pushAfterDecision()
-        }
-
-        @objc func nilesDenyAll() {
-            NilesMenubarApp.store.queue.denyAll()
-            pushAfterDecision()
-        }
-
-        @objc func nilesUndoAll() {
-            for id in NilesMenubarApp.store.queue.lastBulkOutcome?.appliedIds ?? [] {
-                NilesMenubarApp.store.queue.undo(id)
+    private func startHost() async {
+        guard !starting else { return }
+        starting = true
+        defer { starting = false }
+        inbox.problem = nil
+        await environment.events.beginCapture()
+        await environment.service?.startEventCapture(into: environment.events, subscribe: true)
+        await environment.coordinator.start()
+        await refresh()
+        if let manager = environment.service {
+            for _ in 0..<30 {
+                let state = await manager.availability()
+                if state != "loading" && state != "empty" { break }
+                try? await Task.sleep(for: .milliseconds(500))
             }
-            NilesMenubarApp.store.queue.clearBulkOutcome()
-            pushAfterDecision()
-        }
-
-        @objc func nilesSetServing(_ raw: NSNumber) {
-            NilesMenubarApp.store.dashboard.setServerRunning(raw.boolValue)
-            pushAfterDecision()
-        }
-
-        private func pushAfterDecision() {
-            NilesMenubarApp.sharedHost?.pushAll()
+            await refresh()
         }
     }
 
-    private static weak var sharedHost: NilesMenubarApp?
-
-    @MainActor
-    private func observeQueue() {
-        let store = Self.store
+    private func observeStatus() {
         withObservationTracking {
-            _ = store.queue.pendingProposals
-            _ = store.queue.lastBulkOutcome
-            _ = store.queue.decisionsInFlight
-            _ = store.queue.decisionFailures
-            _ = store.queue.undoStates
-            _ = store.queue.isApprovingAll
-            _ = store.dashboard.serverIsRunning
+            _ = environment.coordinator.status
         } onChange: { [weak self] in
             Task { @MainActor in
-                self?.pushAll()
-                self?.observeQueue()
+                await self?.refresh()
+                self?.observeStatus()
             }
         }
     }
 
-    @MainActor
-    private func pushAll() {
-        pushSnapshot()
-        pushCount()
+    private func refresh() async {
+        generation += 1
+        let revision = generation
+        let store = environment.store
+        let proposals = await store.allProposals()
+        let undo = await store.undoableIDs
+        let resume = await store.resumableIDs
+        let progress = await store.moveProgress
+        let access = await environment.service?.availability() ?? "ready"
+        var home = environment.isFixture ? "Sample Home" : ""
+        if let manager = environment.service, access == "ready" {
+            home = await manager.homeLabel()
+        }
+        guard revision == generation else { return }
+        if case .failed = environment.coordinator.status { inbox.access = "failed" }
+        else { inbox.access = access }
+        inbox.home = home
+        if let id = inbox.busyID, let count = progress[id] {
+            inbox.completedMoves = max(inbox.completedMoves, count)
+        }
+        let byID = Dictionary(proposals.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        inbox.requests = proposals.map { proposal in
+            var row = Inbox.Request(proposal, canUndo: undo.contains(proposal.id), canResume: resume.contains(proposal.id),
+                                    original: proposal.revertsProposalId.flatMap { byID[$0] })
+            if let decision = decisionDates[row.id], !row.pending { row.date = decision }
+            return row
+        }.sorted { $0.date > $1.date }
+        for request in inbox.pending where known.insert(request.id).inserted && inbox.notifications {
+            let content = UNMutableNotificationContent()
+            content.title = "Review a change in Niles"
+            content.body = request.title
+            try? await UNUserNotificationCenter.current().add(.init(identifier: request.id, content: content, trigger: nil))
+        }
+        expiry?.cancel()
+        if let next = inbox.pending.map(\.expiry).min() {
+            expiry = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(max(0.1, next.timeIntervalSinceNow))) } catch { return }
+                await self?.refresh()
+            }
+        }
+        render()
     }
 
-    @MainActor
-    private func pushSnapshot() {
-        guard let bridge, bridge.responds(to: NSSelectorFromString("setSnapshot:")) else { return }
-        bridge.perform(NSSelectorFromString("setSnapshot:"), with: MenubarQueueSnapshot.build(store: Self.store))
+    private func render() {
+        if let data = try? JSONEncoder().encode(inbox) {
+            bridge?.perform(NSSelectorFromString("render:"), with: data as NSData)
+            inbox.focusID = nil
+        }
     }
 
-    @MainActor
-    private func pushCount() {
-        let count = Self.store.queue.pendingProposals.count
-        guard let bridge, bridge.responds(to: NSSelectorFromString("setCount:")) else { return }
-        bridge.perform(NSSelectorFromString("setCount:"), with: count)
+    @objc func performAction(_ data: NSData) {
+        guard let action = try? JSONDecoder().decode(InboxAction.self, from: data as Data) else { return }
+        Task { await handle(action) }
+    }
+
+    private func handle(_ action: InboxAction) async {
+        let store = environment.store
+        switch action.kind {
+        case .sleep:
+            await environment.events.endCapture()
+            return
+        case .wake:
+            await environment.events.beginCapture()
+            await refresh()
+            return
+        case .quit:
+            guard inbox.busyID == nil else { return }
+            await environment.coordinator.stop()
+            await environment.events.endCapture()
+            bridge?.perform(NSSelectorFromString("terminate"))
+            return
+        case .retry:
+            await startHost()
+            return
+        case .notifications:
+            inbox.problem = nil
+            if environment.isFixture {
+                inbox.notifications.toggle()
+                render()
+                return
+            }
+            if inbox.notifications { inbox.notifications = false }
+            else {
+                inbox.notifications = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) == true
+                if !inbox.notifications { inbox.problem = "Allow Niles notifications in System Settings." }
+            }
+            UserDefaults.standard.set(inbox.notifications, forKey: notificationsKey)
+            render()
+            return
+        default: break
+        }
+        guard inbox.busyID == nil else { return }
+        inbox.result = nil
+        if action.kind == .approveAll {
+            guard let ids = action.ids, let first = ids.first, inbox.access == "ready",
+                  let row = inbox.pending.first(where: { $0.id == first }) else { return }
+            let selection = Set(ids)
+            let candidates = inbox.reviewable(undos: row.isUndo)
+            guard candidates.filter({ selection.contains($0.id) }).map(\.id) == ids else {
+                inbox.problem = "Your selection changed. Review the requests again."
+                render()
+                return
+            }
+            await applyReviewed(ids, undoing: row.isUndo)
+            return
+        }
+        guard let id = action.id else { return }
+        inbox.busyID = id
+        inbox.busyAction = action.kind
+        inbox.completedMoves = 0
+        inbox.problem = nil
+        render()
+        do {
+            switch action.kind {
+            case .approve:
+                // Keep the acknowledgement legible even for a fast local write.
+                // The store publishes its real result immediately to agents.
+                let earliestDismissal = ContinuousClock.now + .milliseconds(550)
+                let result = try await store.approve(id: id)
+                decisionDates[id] = Date()
+                if result.state == .executed {
+                    inbox.completedMoves = result.entries.count
+                    try? await Task.sleep(until: earliestDismissal, clock: .continuous)
+                }
+            case .decline:
+                _ = try await store.deny(id: id)
+                decisionDates[id] = Date()
+            case .check: _ = try await store.reconfirm(id: id)
+            case .undo: inbox.focusID = try await store.stageUndo(proposalId: id).id
+            case .resume: inbox.focusID = try await store.reviewRemaining(id: id).id
+            default: break
+            }
+        } catch {
+            inbox.problem = message(for: error)
+        }
+        inbox.busyID = nil
+        inbox.busyAction = nil
+        await refresh()
+    }
+
+    private func applyReviewed(_ ids: [String], undoing: Bool) async {
+        inbox.busyID = ids[0]
+        inbox.busyAction = .approveAll
+        inbox.bulkCount = ids.count
+        inbox.problem = nil
+        do {
+            let results = try await environment.store.approveReviewed(ids: ids) { [weak self] id, completed in
+                await self?.showProgress(id, completed: completed)
+            }
+            if let last = results.last { decisionDates[last.id] = Date() }
+            if let last = results.last, !last.isCleanlyApplied {
+                inbox.problem = "Stopped at request \(results.count) of \(ids.count). Check the result before continuing."
+                inbox.focusID = last.id
+            } else {
+                let noun = results.count == 1 ? "request" : "requests"
+                inbox.result = "\(results.count) \(noun) \(undoing ? "undone" : "applied")"
+            }
+        } catch {
+            inbox.problem = "Stopped after \(inbox.bulkIndex) of \(ids.count). " + message(for: error)
+            inbox.focusID = inbox.busyID
+        }
+        inbox.busyID = nil
+        inbox.busyAction = nil
+        inbox.bulkCount = 0
+        inbox.bulkIndex = 0
+        await refresh()
+    }
+
+    private func showProgress(_ id: String, completed: Int) {
+        if completed > 0, let previous = inbox.busyID { decisionDates[previous] = Date() }
+        inbox.busyID = id
+        inbox.completedMoves = 0
+        inbox.bulkIndex = completed
+        render()
+    }
+
+    private func message(for error: Error) -> String {
+        switch error {
+        case ProposalStoreError.invalidArguments(let detail): return detail
+        case ProposalStoreError.undoConflict: return "This change no longer matches Apple Home. Nothing was undone."
+        case ProposalStoreError.proposalNotPending, ProposalStoreError.proposalNotFound:
+            return "This request is no longer pending."
+        case ProposalStoreError.homeReadFailed: return "Couldn’t read Apple Home. Check Home access and try again."
+        case ProposalPlanner.PlannerError.noChange(let reason): return "Nothing to change. " + reason
+        case let error as ProposalPlanner.PlannerError: return error.message
+        default: return "Couldn’t complete the request. Check its status in Recent Activity."
+        }
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification) async -> UNNotificationPresentationOptions { [.banner] }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse) async {
+        let id = response.notification.request.identifier
+        await openRequest(id)
+    }
+
+    private func openRequest(_ id: String) {
+        inbox.focusID = id
+        render()
+        bridge?.perform(NSSelectorFromString("showInbox"))
     }
 }
-#endif

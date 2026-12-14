@@ -15,8 +15,7 @@ public protocol AuthChecking: Sendable {
 /// Mirrors the MCP SDK conformance app's routing: an `initialize` POST mints a session
 /// (one `StatefulHTTPServerTransport` + one `Server`), later requests route by
 /// `Mcp-Session-Id`, and a successful DELETE retires the session. Unauthenticated or
-/// off-path requests never reach MCP handling. No idle sweep is needed: the server
-/// only exists while the app is foregrounded, and stop tears every session down.
+/// off-path requests never reach MCP handling. The Mac host sweeps idle sessions.
 public actor MCPGateway {
 
     /// A connected MCP session, as the dashboard and pairing screens render it.
@@ -75,6 +74,13 @@ public actor MCPGateway {
     /// unresolved — the session then simply has no revocable identity.
     public typealias TokenIdentity = @Sendable (String) -> UUID?
 
+    @TaskLocal static var submittingClient: String?
+
+    public func expireIdleSessions(before cutoff: Date = Date().addingTimeInterval(-900)) async {
+        let abandoned = sessions.filter { $0.value.lastAccessedAt < cutoff }
+        for id in abandoned.keys { await closeSession(id) }
+    }
+
     private let endpointPath: String
     private let serverFactory: ServerFactory
     private let validationPipeline: any MCP.HTTPRequestValidationPipeline
@@ -123,7 +129,12 @@ public actor MCPGateway {
             let body = request.body,
             Self.isInitializeRequestBody(body)
         {
-            return await createSession(thenHandle: request)
+            if auth is LocalAccess && sessions.count >= 64 {
+                return .error(statusCode: 503, .invalidRequest("Too many open sessions. Close idle clients."))
+            }
+            return await Self.$submittingClient.withValue(Self.clientName(in: request.body)) {
+                await createSession(thenHandle: request)
+            }
         }
 
         if sessionID != nil {
