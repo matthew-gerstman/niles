@@ -7,8 +7,8 @@ import Foundation
 /// reachable support contact. The policy page itself is being written by a
 /// separate task — when it lands, only this constant changes.
 enum AppLinks {
-    /// Hosted privacy policy (persistent Obvious hosted URL).
-    static let privacyPolicyURL = URL(string: "https://1xblhp06r3-8957.hosted.obvious.ai/")!
+    /// Hosted privacy policy (GitHub Pages site for Niles).
+    static let privacyPolicyURL = URL(string: "https://matthew-gerstman.github.io/niles/privacy.html")!
 
     /// Support contact. A mailto so the row works before any support site
     /// exists.
