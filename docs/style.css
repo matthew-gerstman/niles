@@ -1,0 +1,238 @@
+:root {
+  --green: #194d31;
+  --ink: #122f22;
+  --rule: #d7dbcf;
+  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: var(--ink);
+  background: #fbfaf4;
+  -webkit-font-smoothing: antialiased;
+}
+
+* { box-sizing: border-box; }
+body { width: min(88%, 1190px); margin: auto; }
+h1, h2, h3, p, dl, dd { margin: 0; }
+p { color: #4c5c51; text-wrap: pretty; }
+a { color: inherit; text-decoration: none; }
+:focus-visible { outline: 3px solid #0071d9; outline-offset: 4px; }
+
+header, nav, .brand, .github {
+  display: flex;
+  align-items: center;
+}
+
+header { justify-content: space-between; padding: 34px 0; }
+.brand { gap: 12px; font: bold 35px/1 var(--serif); letter-spacing: -.05em; }
+.brand img { border-radius: 24%; }
+nav { gap: 32px; font-size: 15px; font-weight: 500; }
+nav a { padding: 10px 0; }
+nav span { color: #617b67; }
+nav a:hover { text-decoration: underline; text-underline-offset: 4px; }
+
+.hero {
+  display: grid;
+  grid-template-columns: 46% 54%;
+  align-items: center;
+  margin: clamp(18px, 2.4vw, 40px) 0 clamp(56px, 5.4vw, 84px);
+}
+
+h1 {
+  font: 400 clamp(60px, 7vw, 96px)/1.03 var(--serif);
+  letter-spacing: -.056em;
+}
+
+em { color: var(--green); letter-spacing: -.044em; }
+.intro p {
+  margin: 26px 0 34px;
+  width: min(92%, 415px);
+  font-size: clamp(18px, 1.5vw, 21px);
+  line-height: 1.52;
+  letter-spacing: -.014em;
+}
+
+.github {
+  gap: 11px;
+  width: fit-content;
+  padding: 16px 25px;
+  border-radius: 40px;
+  font-size: 16px;
+  font-weight: 600;
+  color: #fffdf3;
+  background: var(--green);
+}
+
+.github:hover { background: #0d3921; }
+
+.features {
+  border-top: 1px solid var(--rule);
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6%;
+  padding: 45px 0 60px;
+}
+
+.features svg {
+  width: 32px;
+  height: 32px;
+  fill: none;
+  stroke: var(--green);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+  margin-bottom: 13px;
+}
+
+.features h2 { font-size: 20px; letter-spacing: -.025em; font-weight: 600; }
+.features p { font-size: 16px; line-height: 1.5; margin-top: 9px; }
+
+/* The simulated desktop has no connection to Apple Home. */
+.desktop {
+  --position: 60%;
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+  min-width: 0;
+  aspect-ratio: 10 / 9;
+  min-height: 460px;
+  background: #4d747b url("./dusk.webp") center / cover no-repeat;
+  border-radius: 26px;
+  color: #1d211e;
+  isolation: isolate;
+}
+
+.menubar, .item, .status, .popover h2, .scene, dl div, .decisions {
+  display: flex;
+  align-items: center;
+}
+
+.menubar {
+  height: 35px;
+  padding-inline: 19px;
+  justify-content: space-between;
+  background: #122b2b69;
+  color: white;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.item {
+  justify-content: center;
+  position: absolute;
+  left: var(--position);
+  transform: translateX(-50%);
+  background: #ffffff40;
+  border-radius: 9px;
+  width: 54px;
+  height: 28px;
+  gap: 4px;
+}
+
+.status { gap: 14px; }
+.popover {
+  position: absolute;
+  width: min(352px, 78%);
+  left: var(--position);
+  transform: translateX(-50%);
+  top: 47px;
+  padding: 0 11px 11px;
+  border-radius: 23px;
+  background: #fffcf4df;
+  -webkit-backdrop-filter: saturate(1.2) blur(22px);
+  backdrop-filter: saturate(1.2) blur(22px);
+  box-shadow: inset 0 0 0 1px #ffffffb3, 0 0 0 1px #24190518, 0 5px 14px #35220417, 0 20px 55px #25140135;
+}
+
+.popover::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -7px;
+  width: 17px;
+  height: 17px;
+  background: #fffcf4;
+  transform: translateX(-50%) rotate(45deg);
+  border-radius: 4px;
+  clip-path: polygon(0 0, 87% 0, 0 87%);
+}
+
+.popover h2 { height: 51px; padding: 0 9px; font-weight: 600; font-size: 20px; justify-content: space-between; }
+.request { background: #ffffff94; padding: 15px; border-radius: 15px; font-size: 14px; }
+.scene { gap: 11px; }
+.scene svg { flex-shrink: 0; }
+.scene h3 { font-size: 15px; font-weight: 600; letter-spacing: -.015em; }
+#result { display: block; margin-top: 3px; font-size: 13px; color: #63635d; }
+dl { margin: 12px 1px 14px; }
+dl div { padding: 6px 0; justify-content: space-between; }
+dl div + div { border-top: 1px solid #162a1717; }
+dd { color: #525550; }
+.decisions { gap: 9px; }
+button {
+  flex: 1;
+  padding: 9px;
+  font: 600 14px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background: #12231c17;
+  color: inherit;
+  cursor: pointer;
+  border: 0;
+  border-radius: 22px;
+}
+
+#approve { background: #0073e6; color: white; }
+button:hover { filter: brightness(.93); }
+button:active { transform: scale(.98); }
+
+@media (min-width: 801px) and (max-width: 1120px) {
+  .desktop { min-height: 474px; }
+  .popover { width: min(324px, 78%); }
+  .popover h2 { height: 45px; }
+  .request { padding: 12px; }
+  dl { margin-block: 9px; }
+}
+
+@media (max-width: 1000px) {
+  body { width: 92%; }
+  .desktop { --position: 55%; }
+  .intro p { width: 95%; }
+  .features { gap: 4%; }
+  .features h2 { font-size: 18px; }
+}
+
+@media (max-width: 800px) {
+  body { width: min(89%, 575px); }
+  header { padding: 24px 0; }
+  .hero { grid-template-columns: 1fr; gap: 40px; margin: 38px 0; }
+  .intro { text-align: center; }
+  h1 { font-size: clamp(46px, 12.8vw, 85px); }
+  .intro p { margin: 22px auto 25px; width: 100%; }
+  .github { margin: auto; }
+  .desktop { --position: 50%; }
+  .popover { width: min(352px, 91%); }
+  .features { grid-template-columns: 1fr; gap: 30px; padding: 36px 0; }
+  .features div { display: grid; grid-template-columns: 32px 1fr; gap: 6px 17px; }
+  .features svg { grid-row: 1 / 3; }
+  .features p { margin: 0; }
+}
+
+@media (max-width: 520px) {
+  .brand { gap: 8px; font-size: 28px; }
+  .brand img { width: 35px; height: 35px; }
+  nav { font-size: 13px; gap: 16px; }
+  .hero { margin-top: 25px; }
+  h1 { font-size: 14.5vw; }
+  .status { gap: 9px; }
+  .status svg:first-child { display: none; }
+  .menubar { padding-inline: 12px; }
+  .desktop { background-size: max(100%, 375px) auto; background-position: center bottom; min-height: 440px; border-radius: 19px; }
+  .popover { top: 44px; padding: 0 8px 8px; border-radius: 18px; }
+  .popover h2 { height: 43px; font-size: 18px; }
+  .request { padding: 12px; }
+  .scene h3 { font-size: 14px; }
+  dl { margin-block: 9px; }
+}
+
+@media (max-width: 380px) {
+  nav span { display: none; }
+  .status svg { display: none; }
+  .scene svg { width: 32px; height: 32px; }
+  .desktop { min-height: 454px; }
+}
