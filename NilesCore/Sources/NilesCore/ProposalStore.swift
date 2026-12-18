@@ -27,15 +27,12 @@ public enum ProposalStoreError: Error, Equatable, Sendable {
 /// touches HomeKit until `approve(id:)` runs the staged operations, and
 /// denied or expired proposals never run anything.
 ///
-/// Expiry is lazy: the store only exists while the app is foregrounded, so
+/// Expiry is lazy: the store only exists while the app is open, so
 /// there is no timer to run — every read and decision first sweeps staged
 /// proposals whose 24-hour TTL has passed into `.expired`.
 public actor ProposalStore {
     /// Plans one write-tool request against the current graph. Throws
     /// `ProposalStoreError.validationFailed` before any proposal exists.
-    /// Arguments are domain-typed — MCP clients' wire arguments decode at
-    /// the registry boundary, and app-layer callers build these directly
-    /// (cleanup W1).
     public typealias PlanFunction = @Sendable (String, [String: ToolArgument]?, HomeGraph) throws -> Plan
 
     /// The writing service this store executes approved operations against —
@@ -60,12 +57,12 @@ public actor ProposalStore {
     public nonisolated var changes: AsyncStream<Void> { updates.stream }
     public var undoableIDs: Set<String> {
         Set(revertPlans.compactMap { id, plan in
-            configurationOnly && plan.operations.contains(where: \.controlsDevice) ? nil : id
+            configurationOnly && plan.operations.contains(where: \.excludedFromConfiguration) ? nil : id
         })
     }
 
     private func checkPolicy(_ operations: [HomeKitOperation]) throws {
-        if configurationOnly && operations.contains(where: \.controlsDevice) {
+        if configurationOnly && operations.contains(where: \.excludedFromConfiguration) {
             throw ProposalStoreError.invalidArguments("Niles only configures Apple Home. Use Home to control devices or run a scene.")
         }
     }
@@ -216,7 +213,7 @@ public actor ProposalStore {
             if configurationOnly {
                 for index in state.proposals.indices where state.proposals[index].state == .staged {
                     let id = state.proposals[index].id
-                    guard state.operations[id]?.contains(where: \.controlsDevice) == true else { continue }
+                    guard state.operations[id]?.contains(where: \.excludedFromConfiguration) == true else { continue }
                     state.proposals[index].state = .denied
                     state.proposals[index].cancellationReason = "Niles only configures Apple Home."
                     state.operations[id] = nil
@@ -245,6 +242,9 @@ public actor ProposalStore {
         // here before planning because its token argument must be saved to
         // the credential store and NEVER reach a plan, a card, or disk.
         if let call = try WebhookPlanning.parseCall(tool: tool, arguments: arguments) {
+            guard !configurationOnly else {
+                throw ProposalStoreError.invalidArguments("Niles only configures Apple Home.")
+            }
             return try await stageWebhook(call: call)
         }
         // Undo is a resource (create(.undo, proposalId)) whose plan is the
@@ -319,15 +319,14 @@ public actor ProposalStore {
             expiresAt: expiresAt ?? now().addingTimeInterval(lifetime)
         )
         if !requests.isEmpty { reviewedBatches[proposal.id] = requests }
-        proposal.clientName = MCPGateway.submittingClient.map { String($0.prefix(64)) }
+        proposal.clientName = "Niles CLI"
         proposals.append(proposal)
         operations[proposal.id] = plan.operations
         persistSnapshot()
         return proposal
     }
 
-    /// Stages many write-tool operations as ONE proposal — one review card,
-    /// one notification, one approval (Blueprint art_iN2CYQKa). Every member
+    /// Stage a batch as one reviewable proposal. Every member
     /// names a staged write tool with its normal arguments, and every member
     /// plans against a single graph snapshot through the same per-tool
     /// planning the individual tools call.

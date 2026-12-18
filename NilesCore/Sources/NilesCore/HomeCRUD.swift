@@ -12,12 +12,6 @@ import Foundation
 /// (`ProposalStore`) this core drives: a wrapper cannot stage a write
 /// without getting the pipeline, and no wrapper can apply without approval.
 ///
-/// The named MCP tools remain the agent surface — thin wrappers over this
-/// protocol, with the per-type tools deprecated (see `ResourceRegistry`).
-/// Three staged accessory operations are not CRUD-shaped and stay
-/// registry-level wrappers over the same pipeline: `identify_accessory`
-/// (a physical action), `unblock_accessory`, and `write_characteristic`
-/// (a device-immediate characteristic write).
 public protocol HomeCRUD: Sendable {
     /// Reads the kind's rows from the current home graph. Read tools bypass
     /// the proposal pipeline; `filter` narrows to one home.
@@ -191,10 +185,7 @@ extension ResourceVerbs {
 }
 
 /// The CRUD core: the only place typed patches become staged proposals.
-/// Wrappers — the MCP registries today, the Catalyst menubar app and any
-/// future CLI later — call this through `HomeCRUD`; none of them can apply
-/// a write without the pipeline, because the pipeline lives in
-/// `ProposalStore` and `ProposalStore` alone touches HomeKit.
+/// Only the proposal store can apply a reviewed change.
 public struct CRUDCore: HomeCRUD {
     private let store: ProposalStore
 

@@ -1,13 +1,7 @@
 import Foundation
 import Testing
-import MCP
 @testable import NilesCore
 
-/// W4 capture and the `get_events` read: the graph diff records
-/// characteristic changes, reachability flips, and scene executions with
-/// timestamps; `get_events` returns them filtered, with the foreground-only
-/// honesty line and explicit gap markers; the event-query resource reads
-/// the same log through the CRUD core.
 @Suite struct HomeEventCaptureTests {
 
     private var t0: Date { Date(timeIntervalSince1970: 1_800_000_000) }
@@ -117,8 +111,8 @@ import MCP
         #expect(text.contains("Desk Lamp"))
         // ISO timestamps on the rows.
         #expect(text.contains(ISOTimestamps.render(t0).prefix(10)))
-        // The foreground-only honesty line rides every result.
-        #expect(text.contains("Foreground-only"))
+        // The result describes the limits of event capture.
+        #expect(text.contains("while open"))
     }
 
     @Test func getEventsFiltersByTypeAndAccessory() async throws {
@@ -168,10 +162,10 @@ import MCP
         #expect(row.id == rows.first!.id)
     }
 
-    private static func text(of result: CallTool.Result) throws -> String {
-        guard case .text(let text, _, _) = result.content.first! else {
+    private static func text(of result: ToolResult) throws -> String {
+        guard case .success(let data) = result else {
             throw CocoaError(.fileReadUnknown)
         }
-        return text
+        return String(decoding: data, as: UTF8.self)
     }
 }

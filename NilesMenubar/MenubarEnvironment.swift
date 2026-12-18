@@ -1,10 +1,9 @@
 import Foundation
 import NilesCore
 
-/// The Mac has no paired agents, phone dashboard, webhook dispatcher or periodic home scan.
 @MainActor
 struct MenubarEnvironment {
-    let coordinator: ServerCoordinator
+    let listener: LocalListener
     let events: HomeEventStore
     let service: HomeManagerHomeKitService?
     let store: ProposalStore
@@ -27,9 +26,8 @@ struct MenubarEnvironment {
                 .init(id: "study", name: "Study", accessories: lamps),
                 .init(id: "office", name: "Office")
             ])])
-            coordinator = ServerCoordinator(port: LocalEndpoint.fixturePort, scope: .thisDeviceOnly,
-                homeKitService: FakeHomeKitService(graph: graph), proposalStoreFile: nil, eventStore: events)
-            store = coordinator.proposalStore!
+            store = ProposalStore(homeKit: FakeHomeKitService(graph: graph), eventStore: events, configurationOnly: true)
+            listener = LocalListener(port: LocalEndpoint.fixturePort, store: store)
             return
         }
         #endif
@@ -37,8 +35,7 @@ struct MenubarEnvironment {
         let manager = HomeManagerHomeKitService()
         service = manager
         events = HomeEventStore()
-        coordinator = ServerCoordinator(port: LocalEndpoint.port, scope: .thisDeviceOnly,
-                                         homeKitService: manager, eventStore: events)
-        store = coordinator.proposalStore!
+        store = ProposalStore(homeKit: manager, persistence: ProposalStoreFile(), eventStore: events, configurationOnly: true)
+        listener = LocalListener(port: LocalEndpoint.port, store: store)
     }
 }

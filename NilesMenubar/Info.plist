@@ -26,11 +26,6 @@
 	<string>public.app-category.utilities</string>
 	<key>LSUIElement</key>
 	<true/>
-	<key>NSAppTransportSecurity</key>
-	<dict>
-		<key>NSAllowsLocalNetworking</key>
-		<true/>
-	</dict>
 	<key>NSHomeKitUsageDescription</key>
 	<string>Niles reads your home layout so agents can propose configuration changes for your review, and applies changes you approve.</string>
 	<key>UIApplicationSceneManifest</key>

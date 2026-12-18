@@ -62,7 +62,7 @@ import Testing
         return try await sceneRow(core, row.id)
     }
 
-    /// Stage through the store — the exact path the MCP tool takes
+    /// Stage through the store — the exact path the CLI tool takes
     /// (parse → plan → stage), so refusals and cards are the real ones.
     private func stage(
         _ fake: FakeHomeKitService, tool: String, arguments: [String: ToolArgument]

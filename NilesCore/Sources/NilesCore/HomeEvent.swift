@@ -1,15 +1,6 @@
 import Foundation
 
-/// One thing the house did, observed while Niles was foregrounded: a
-/// characteristic changed, an accessory's reachability flipped, or a scene
-/// ran. This is home-event history — what the HOUSE did — and is distinct
-/// from `ActivityEvent`, which records what happened to PROPOSALS (the
-/// spec's W4 gap: Niles could change the home but not tell you what the
-/// home did).
-///
-/// Events are read-only observations. They never stage a proposal, and the
-/// only write path that produces one is HomeKit itself (or the graph diff
-/// over it).
+/// A read-only observation recorded while Niles was open.
 public struct HomeEvent: Codable, Sendable, Equatable, Hashable, Identifiable {
     public enum Kind: String, Codable, Sendable, CaseIterable {
         /// A characteristic's value changed (observed value).
@@ -68,12 +59,7 @@ public struct HomeEvent: Codable, Sendable, Equatable, Hashable, Identifiable {
         self.detail = detail
     }
 
-    /// One row of `get_events` output: either a recorded event or an
-    /// explicit gap marker where capture was down (the phone was locked or
-    /// Niles was closed). The gap is the honest answer to "what happened
-    /// while Niles was not running" — the log reads as interrupted, never
-    /// as continuous (the spec's open question, resolved per its recorded
-    /// recommendation: same honesty rule as the read-back evidence).
+    /// A gap marks time without observations.
     public enum Entry: Codable, Sendable, Equatable, Hashable {
         case event(HomeEvent)
         case gap(HomeEventGap)
@@ -102,10 +88,8 @@ public struct HomeEvent: Codable, Sendable, Equatable, Hashable, Identifiable {
     }
 }
 
-/// An explicit span with no capture behind it. The reason states the
-/// mechanism, not an excuse: Niles captures only while it runs foregrounded.
 public struct HomeEventGap: Codable, Sendable, Equatable, Hashable {
-    public static let reason = "No capture — Niles was closed or in the background (capture is foreground-only)."
+    public static let reason = "No events recorded while Niles was closed or the Mac was asleep."
 
     public let from: Date
     public let to: Date

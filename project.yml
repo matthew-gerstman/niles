@@ -6,9 +6,6 @@ options:
     iOS: "17.0"
 
 packages:
-  # Local SwiftPM package: proposal pipeline, HomeKit adapters, LAN MCP
-  # transport, and agent layer (cleanup W1). The MCP SDK is a package-
-  # internal dependency of NilesCore — the app links only this product.
   NilesCore:
     path: NilesCore
 
@@ -18,68 +15,13 @@ settings:
     CODE_SIGN_STYLE: Automatic
 
 targets:
-  Niles:
-    type: application
-    platform: iOS
-    sources:
-      - path: Niles
-    entitlements:
-      path: Niles/Niles.entitlements
-      properties:
-        com.apple.developer.homekit: true
-        # Default access group. Simulator test hosts need an explicit keychain
-        # entitlement or SecItem fails with errSecMissingEntitlement (-34018).
-        keychain-access-groups:
-          - "$(AppIdentifierPrefix)com.gerstman.niles"
-    info:
-      path: Niles/Info.plist
-      properties:
-        CFBundleDisplayName: Niles
-        # Version values come from the target's build settings so this stays
-        # the single source of truth in project.yml.
-        CFBundleShortVersionString: "$(MARKETING_VERSION)"
-        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
-        UILaunchScreen: {}
-        # iPad multitasking (ITMS-90474) requires explicit orientations.
-        UISupportedInterfaceOrientations:
-          - UIInterfaceOrientationPortrait
-          - UIInterfaceOrientationLandscapeLeft
-          - UIInterfaceOrientationLandscapeRight
-        UISupportedInterfaceOrientations~ipad:
-          - UIInterfaceOrientationPortrait
-          - UIInterfaceOrientationPortraitUpsideDown
-          - UIInterfaceOrientationLandscapeLeft
-          - UIInterfaceOrientationLandscapeRight
-        ITSAppUsesNonExemptEncryption: false
-        NSHomeKitUsageDescription: >-
-          Niles reads your home layout so agents can propose configuration
-          changes for your review, and applies changes you approve.
-        NSLocalNetworkUsageDescription: >-
-          Niles advertises an MCP server on your local network so agents on the
-          same network can discover and connect to it.
-        NSBonjourServices:
-          - "_niles-mcp._tcp"
-    dependencies:
-      - package: NilesCore
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.gerstman.niles
-        MARKETING_VERSION: "2.0.0"
-        CURRENT_PROJECT_VERSION: "3"
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        # Team scoped to the app target: frameworks and tests stay unsigned, and
-        # other contributors can override their own team without editing this file.
-        DEVELOPMENT_TEAM: DVM2MJ6Z3Q
-
-  # UIKit owns HomeKit. The native macOS bundle owns the status item.
+  # Catalyst uses the iOS SDK. SUPPORTED_PLATFORMS restricts the app to Mac.
   NilesMenubar:
     type: application
     platform: iOS
     sources:
       - path: NilesMenubar
       - path: MacShared
-      - path: Niles/Assets.xcassets
-      - path: Niles/PrivacyInfo.xcprivacy
     entitlements:
       path: NilesMenubar/NilesMenubar.entitlements
       properties:
@@ -106,8 +48,6 @@ targets:
           Niles reads your home layout so agents can propose configuration
           changes for your review, and applies changes you approve.
         LSApplicationCategoryType: public.app-category.utilities
-        NSAppTransportSecurity:
-          NSAllowsLocalNetworking: true
     dependencies:
       - package: NilesCore
       # macOS-only AppKit bundle: owns the NSStatusItem/NSPopover that
@@ -123,10 +63,12 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.gerstman.niles
         SUPPORTS_MACCATALYST: YES
+        SUPPORTED_PLATFORMS: macosx
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
         PRODUCT_NAME: Niles
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         MARKETING_VERSION: "2.0.0"
-        CURRENT_PROJECT_VERSION: "7"
+        CURRENT_PROJECT_VERSION: "8"
         DEVELOPMENT_TEAM: DVM2MJ6Z3Q
     postBuildScripts:
       # Copies the built macOS bridge bundle into the app's PlugIns
@@ -144,7 +86,7 @@ targets:
     platform: macOS
     sources:
       - path: NilesMenubarBridge
-      - path: MacShared
+      - path: MacShared/Inbox.swift
     info:
       path: NilesMenubarBridge/Info.plist
       properties:
@@ -163,7 +105,7 @@ targets:
     deploymentTarget: "14.0"
     sources:
       - path: NilesCLI
-      - path: MacShared
+      - path: MacShared/LocalEndpoint.swift
     entitlements:
       path: NilesCLI/NilesCLI.entitlements
       properties:
@@ -180,10 +122,6 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
 
 schemes:
-  Niles:
-    build:
-      targets:
-        Niles: all
   NilesMenubar:
     build:
       targets:

@@ -1,9 +1,13 @@
 import Foundation
-import MCP
 import HomeKit
 
 enum LocalTools {
-    static let deviceCommands: Set<String> = ["write_characteristic", "execute_scene", "identify_accessory", "unblock_accessory"]
+    // Keep internal planner verbs out of discovery, dispatch and previews.
+    static let readNames: Set<String> = ["search", "get_details", "get_events", "get_device_map"]
+    static let writeNames: Set<String> = [
+        "rename", "delete", "create", "update", "stage_batch", "set_trigger_state",
+        "set_display_as", "rename_service", "assign_accessory_to_room", "migrate_actions"
+    ]
 
     static let definitions: [Tool] = [
         Tool(name: "cancel_proposal", description: "Withdraw a pending request by proposalId. Returns denied with a cancellationReason. Never applies or reverses changes.",
@@ -24,7 +28,7 @@ enum LocalTools {
                 "properties": .object(["homeId": .object(["type": .string("string")]),
                     "accessoryId": .object(["type": .string("string")]),
                     "serviceId": .object(["type": .string("string")])]),
-                "required": .array(["homeId","accessoryId","serviceId"].map(Value.string))
+                "required": .array(["homeId","accessoryId","serviceId"].map(ToolArgument.string))
              ]), annotations: .init(readOnlyHint: true)),
         Tool(name: "preview", description: "Validate one proposed tool call and show the effects without submitting it for review.",
              inputSchema: .object([
@@ -37,16 +41,16 @@ enum LocalTools {
              ]), annotations: .init(readOnlyHint: true))
     ]
 
-    static func error(_ message: String) -> CallTool.Result {
-        .init(content: [.text(text: message, annotations: nil, _meta: nil)], isError: true)
+    static func error(_ message: String) -> ToolResult {
+        .failure(message)
     }
 
-    static func call(_ name: String, _ args: [String: Value]?, store: ProposalStore) async -> CallTool.Result? {
+    static func call(_ name: String, _ args: [String: ToolArgument]?, store: ProposalStore) async -> ToolResult? {
         if args?["kind"]?.stringValue?.lowercased() == "webhook" {
             return error("Webhook delivery is unavailable on Mac.")
         }
         do {
-            let result: Value
+            let result: ToolArgument
             switch name {
             case "cancel_proposal":
                 guard let id = args?["proposalId"]?.stringValue, !id.isEmpty else {
@@ -74,7 +78,7 @@ enum LocalTools {
                 let configuration = try await store.homeKit.configuration()
                 guard !configuration.homes.isEmpty else { return error("No home available to export.") }
                 result = .object(["format": .int(1), "capturedAt": .string(Date().ISO8601Format()),
-                                  "configuration": try Value(configuration)])
+                                  "configuration": try ToolArgument.encoding(configuration)])
             case "get_lock_state":
                 guard let homeID = args?["homeId"]?.stringValue,
                       let accessoryID = args?["accessoryId"]?.stringValue,
@@ -97,30 +101,25 @@ enum LocalTools {
             case "preview":
                 guard let tool = args?["tool"]?.stringValue,
                       let arguments = args?["arguments"]?.objectValue,
-                      !WebhookPlanning.isWebhookTool(tool),
+                      writeNames.contains(tool),
                       arguments["kind"]?.stringValue?.lowercased() != "webhook" else {
                     return error("Provide a supported write tool and an arguments object.")
                 }
                 // An isolated store uses the real planner but owns no persistence or credentials.
                 let draft = ProposalStore(homeKit: store.homeKit, configurationOnly: true)
                 let registry = WriteToolRegistry(store: draft)
-                guard registry.toolNames.contains(tool), tool != "get_proposal" else {
-                    return error("Preview requires a write tool.")
-                }
                 let response = await registry.call(name: tool, arguments: arguments)
                 guard response.isError != true,
                       let proposal = await draft.allProposals().first else { return response }
                 result = .object([
                     "preview": .bool(true), "title": .string(proposal.title),
-                    "summary": .string(proposal.summary), "card": try Value(proposal.card),
+                    "summary": .string(proposal.summary), "card": try ToolArgument.encoding(proposal.card),
                     "destructive": .bool(proposal.isDestructive)
                 ])
             default:
                 return nil
             }
-            let text = String(decoding: try JSONEncoder().encode(result), as: UTF8.self)
-            return try .init(content: [.text(text: text, annotations: nil, _meta: nil)],
-                             structuredContent: result, isError: false)
+            return .success(try JSONEncoder().encode(CommandValue(wrappedValue: result)))
         } catch {
             return self.error(error.localizedDescription)
         }

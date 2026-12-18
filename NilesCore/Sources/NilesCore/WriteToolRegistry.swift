@@ -1,15 +1,6 @@
 import Foundation
-import MCP
 
-/// The mutating MCP tools: twenty-six declarative write tools, the
-/// `stage_batch` batch stager, and the `get_proposal` poll. None of them
-/// touches HomeKit — a call plans the request against the current graph and
-/// stages exactly one proposal
-/// (spec: "one agent request is always exactly one approval card"); the
-/// human approves or denies on the device, and the agent reads the outcome
-/// back through `get_proposal`.
-///
-/// The transport layer composes this registry alongside `ReadToolRegistry`.
+/// Command handlers stage configuration requests. Only the inbox can approve them.
 public struct WriteToolRegistry: Sendable {
     private let store: ProposalStore
 
@@ -23,15 +14,7 @@ public struct WriteToolRegistry: Sendable {
     /// The names `call` answers: the write tools plus `get_proposal`.
     public var toolNames: Set<String> { Set(Self.toolDefinitions.map(\.name)) }
 
-    /// The full registry tool definitions — the source of truth the agent
-    /// toolset generator projects into session tools.
-    public var toolDefinitions: [Tool] { Self.toolDefinitions }
-
-    /// Answers one `tools/call` for a write tool or `get_proposal`. Every
-    /// failure — unknown tool, invalid arguments, rejected validation — is an
-    /// `isError` result naming what to fix, never a thrown error the agent
-    /// cannot see.
-    public func call(name: String, arguments: [String: Value]? = nil) async -> CallTool.Result {
+    public func call(name: String, arguments: [String: ToolArgument]? = nil) async -> ToolResult {
         do {
             if name == "get_proposal" {
                 guard let id = arguments?["proposalId"]?.stringValue else {
@@ -41,12 +24,12 @@ public struct WriteToolRegistry: Sendable {
                 // write_unconfirmed evidence re-reads the home here, and a
                 // read that now agrees promotes the entries to verified.
                 let proposal = try await store.reconfirm(id: id)
-                return try Self.result(proposal, summary: Self.statusSummary(for: proposal))
+                return .success(try Self.encoder.encode(proposal))
             }
             if name == "stage_batch" {
                 let operations = try Self.batchOperations(from: arguments)
                 let proposal = try await store.stageBatch(operations)
-                return try Self.result(proposal, summary: Self.stagedSummary(for: proposal))
+                return .success(try Self.encoder.encode(proposal))
             }
             if name == "migrate_actions",
                 let apply = arguments?["apply"], apply == .bool(true)
@@ -69,30 +52,13 @@ public struct WriteToolRegistry: Sendable {
                 )
                 return try Self.migrationPlanResult(references)
             }
-            // The MCP boundary for the staging pipeline: wire arguments
-            // decode once here, and everything downstream of `stage` —
-            // planner, store, app layer — speaks `ToolArgument` only.
-            let proposal = try await store.stage(
-                tool: name,
-                arguments: arguments?.compactMapValues(ToolArgument.init)
-            )
-            return try Self.result(proposal, summary: Self.stagedSummary(for: proposal))
+            let proposal = try await store.stage(tool: name, arguments: arguments)
+            return .success(try Self.encoder.encode(proposal))
         } catch {
             return Self.errorResult(Self.message(for: error, tool: name))
         }
     }
 
-    // MARK: - Shared descriptions (art_34OYtrUm: one text per tool, both projections)
-
-    /// Plain-language descriptions for the tools both consumers see — the
-    /// agent surface projects these six plus the two reads held in
-    /// `ReadToolRegistry`. The MCP listing appends `stagingSuffix` so each
-    /// write tool states the approval contract; the on-device agent's
-    /// session instructions state it once instead, so the agent consumes
-    /// the plain text verbatim. Concept-oriented: payload vocabulary that
-    /// differs between the surfaces (group members as service ids for MCP
-    /// clients, accessory ids for the agent) is described on each schema's
-    /// own arguments, never in the shared text.
     static let createDescription =
         "Create an object: a room, zone, scene, group, or automation (timer or event trigger). Payload depends on kind — groups take a member list, scenes take saved actions, timers take a fire date and optional recurrence, event triggers take events. Automations are created DISABLED — arming one requires a separate set_trigger_state approval. Zone names are unique per home. For other requests, kind \"undo\" stages the paired revert of an executed proposal (pass its proposalId — the revert itself waits for approval), kind \"batch\" wraps 1–100 operations into one proposal, and kind \"accessory-migration\" stages the migrate_actions rewrite (pass accessoryId and replacementId)."
     static let updateDescription =
@@ -116,8 +82,6 @@ public struct WriteToolRegistry: Sendable {
     static let migrateActionsDescription =
         "List the scene actions and trigger events referencing accessoryId. By default this is read-only. With apply: true, stage a single review for migration to a compatible replacementId in the same home. Automation-owned and incomplete action sets are listed as readOnly and skipped. If a referenced event cannot be read or the replacement lacks a unique compatible channel, staging fails."
 
-    /// The staging contract carried on every MCP write listing. The agent
-    /// catalog strips exactly this suffix to recover the plain text.
     static let stagingSuffix =
         " STAGES A PROPOSAL — nothing is applied until a human approves it in Niles. Poll get_proposal afterwards."
 
@@ -576,7 +540,7 @@ public struct WriteToolRegistry: Sendable {
             inputSchema: objectSchema([
                 "accessoryId": stringProperty("The accessory ID from search."),
                 "serviceId": stringProperty("The exact switch or outlet service ID from get_details."),
-                "displayAs": .object(["type": .string("string"), "enum": .array(["light", "fan", "default"].map(Value.string))])
+                "displayAs": .object(["type": .string("string"), "enum": .array(["light", "fan", "default"].map(ToolArgument.string))])
             ], required: ["accessoryId", "serviceId", "displayAs"]),
             annotations: .init(readOnlyHint: false)
         ),
@@ -715,7 +679,7 @@ public struct WriteToolRegistry: Sendable {
         ),
     ]
 
-    private static let sceneActionsProperty: Value = .object([
+    private static let sceneActionsProperty: ToolArgument = .object([
         "type": .string("array"),
         "items": .object([
             "type": .string("object"),
@@ -747,7 +711,7 @@ public struct WriteToolRegistry: Sendable {
 
     /// The `stage_batch` operations argument: {tool, arguments} entries,
     /// applied in order on approval.
-    private static let batchOperationsProperty: Value = .object([
+    private static let batchOperationsProperty: ToolArgument = .object([
         "type": .string("array"),
         "items": .object([
             "type": .string("object"),
@@ -768,10 +732,8 @@ public struct WriteToolRegistry: Sendable {
         "description": .string("1–100 operations, applied in order on approval."),
     ])
 
-    /// Decodes the wire `operations` argument into `BatchOperation`s — the
-    /// same MCP-Value-to-ToolArgument decode the single-tool path performs.
-    private static func batchOperations(from arguments: [String: Value]?) throws -> [BatchOperation] {
-        guard let raw = arguments?["operations"], let operations = ToolArgument(raw)?.arrayValue else {
+    private static func batchOperations(from arguments: [String: ToolArgument]?) throws -> [BatchOperation] {
+        guard let operations = arguments?["operations"]?.arrayValue else {
             throw ProposalStoreError.invalidArguments(
                 "Missing required argument “operations” — an array of {tool, arguments}."
             )
@@ -792,7 +754,7 @@ public struct WriteToolRegistry: Sendable {
         }
     }
 
-    private static func triggerEventsProperty(_ description: String) -> Value {
+    private static func triggerEventsProperty(_ description: String) -> ToolArgument {
         .object([
             "type": .string("array"),
             "items": .object([
@@ -856,7 +818,7 @@ public struct WriteToolRegistry: Sendable {
         ])
     }
 
-    private static func objectSchema(_ properties: [String: Value], required: [String]) -> Value {
+    private static func objectSchema(_ properties: [String: ToolArgument], required: [String]) -> ToolArgument {
         .object([
             "type": .string("object"),
             "properties": .object(properties),
@@ -864,112 +826,19 @@ public struct WriteToolRegistry: Sendable {
         ])
     }
 
-    private static func stringProperty(_ description: String) -> Value {
+    private static func stringProperty(_ description: String) -> ToolArgument {
         .object(["type": .string("string"), "description": .string(description)])
     }
 
     // MARK: - Result rendering
 
-    private static func result(_ proposal: Proposal, summary: String) throws -> CallTool.Result {
-        // One encode for both channels: the text body and the structured
-        // content mirror the same ISO-8601 JSON. The SDK's `Value(_:)`
-        // conversion would otherwise emit Apple's reference-date doubles,
-        // which agents cannot interpret unambiguously.
-        let data = try encoder.encode(proposal)
-        return try CallTool.Result(
-            content: [.text(text: summary + "\n" + String(decoding: data, as: UTF8.self), annotations: nil, _meta: nil)],
-            structuredContent: try JSONDecoder().decode(Value.self, from: data),
-            isError: false
-        )
+    private static func errorResult(_ message: String) -> ToolResult {
+        .failure(message)
     }
 
-    private static func errorResult(_ message: String) -> CallTool.Result {
-        CallTool.Result(
-            content: [.text(text: message, annotations: nil, _meta: nil)],
-            isError: true
-        )
-    }
-
-    private static func stagedSummary(for proposal: Proposal) -> String {
-        var lines = [
-            "STAGED — nothing has been applied. A human must approve this in Niles.",
-            "Proposal \(proposal.id): \(proposal.title)",
-        ]
-        lines += cardLines(of: proposal)
-        let expires = proposal.expiresAt.formatted(.iso8601)
-        lines.append(
-            "Expires at \(expires). Denial or expiry applies nothing. Poll get_proposal(proposalId: \"\(proposal.id)\") for the outcome."
-        )
-        return lines.joined(separator: "\n")
-    }
-
-    private static func statusSummary(for proposal: Proposal) -> String {
-        var lines = ["\(proposal.state.rawValue.uppercased()): \(proposal.title)"]
-        for line in cardLines(of: proposal) {
-            lines.append(line)
-        }
-        for evidence in proposal.evidence {
-            // The W5 verification marks: ✓ verified, ✗ write_failed,
-            // ? write_unconfirmed (accepted, needs a fresh read — never
-            // success), − not run.
-            let mark: String
-            switch evidence.verification {
-            case .verified: mark = "✓"
-            case .writeFailed: mark = "✗"
-            case .writeUnconfirmed: mark = "?"
-            case .notRun: mark = "−"
-            }
-            lines.append("\(mark) \(evidence.claim) — \(evidence.observed)")
-        }
-        if let error = proposal.error {
-            lines.append("Error: \(error)")
-        }
-        return lines.joined(separator: "\n")
-    }
-
-    private static func cardLines(of proposal: Proposal) -> [String] {
-        proposal.card.map { line in
-            switch line.kind {
-            case .add: "+ \(line.text)"
-            case .remove: "− \(line.text)"
-            case .note: line.text
-            case .plain: "  \(line.text)"
-            }
-        }
-    }
-
-    /// The read-only `migrate_actions` plan (W3): every scene action and
-    /// trigger event referencing the accessory, as text plus a structured
-    /// mirror. Read results answer in-band — nothing was staged.
     private static func migrationPlanResult(
         _ references: ProposalPlanner.AccessoryReference
-    ) throws -> CallTool.Result {
-        var lines: [String] = []
-        if references.isEmpty {
-            lines.append(
-                "No visible scene action or readable trigger event references this accessory. Automation-owned action sets cannot be migrated."
-            )
-        } else {
-            lines.append(
-                "MIGRATION PLAN (read-only — nothing staged): \(references.count) reference\(references.count == 1 ? "" : "s"). Re-stage with apply: true and replacementId to rewrite them."
-            )
-            for hit in references.scenes {
-                let action = hit.action
-                lines.append(
-                    "Scene “\(hit.sceneName)” (\(hit.sceneId)): \(action.accessoryName ?? action.accessoryId ?? "?") \(action.characteristic) → \(action.valueDescription)"
-                )
-            }
-            for hit in references.triggers {
-                let event = hit.event
-                lines.append(
-                    "Trigger “\(hit.triggerName)” (\(hit.triggerId)) event \(hit.eventIndex + 1): \(event.characteristicType ?? event.type) \(event.valueDescription ?? "")"
-                )
-            }
-            lines.append(
-                "⚠ apply: true rewrites visible scenes and readable trigger events only — automation-owned and incomplete action sets are NOT migrated."
-            )
-        }
-        let text = lines.joined(separator: "\n")
+    ) throws -> ToolResult {
         struct PlanPayload: Codable {
             var sceneReferences: [SceneRef]
             var triggerReferences: [TriggerRef]
@@ -1003,13 +872,7 @@ public struct WriteToolRegistry: Sendable {
                 )
             }
         )
-        let structured = (try? JSONEncoder().encode(payload))
-            .flatMap { try? JSONDecoder().decode(Value.self, from: $0) }
-        return try CallTool.Result(
-            content: [.text(text: text, annotations: nil, _meta: nil)],
-            structuredContent: structured ?? .object([:]),
-            isError: false
-        )
+        return .success(try encoder.encode(payload))
     }
 
     /// Agent-readable failure text. Validation rejections predate the
@@ -1019,7 +882,7 @@ public struct WriteToolRegistry: Sendable {
         case let storeError as ProposalStoreError:
             switch storeError {
             case .unknownTool(let name):
-                "Unknown tool \(name). Available write tools: \(Self.toolDefinitions.map(\.name).joined(separator: ", "))."
+                "Unknown tool \(name). Run niles tools."
             case .invalidArguments(let detail):
                 detail
             case .validationFailed(let messages):

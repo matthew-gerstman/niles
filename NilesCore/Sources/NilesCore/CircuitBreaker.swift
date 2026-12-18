@@ -1,9 +1,6 @@
 import Foundation
 
-/// The webhook circuit breaker (the spec's W4 third mechanism, ported from
-/// HomeClaw): repeated delivery failures auto-disable outbound POSTs until a
-/// HUMAN resets the breaker. An unattended iPhone POSTing into the void
-/// forever is the failure mode it exists to prevent.
+/// Repeated delivery failures disable outbound requests until a manual reset.
 ///
 /// State machine: `armed -> tripped -> (manual reset) -> armed`. Successes
 /// never untrip a tripped breaker — recovery is a human's call, because the

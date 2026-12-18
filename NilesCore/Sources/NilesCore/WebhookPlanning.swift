@@ -1,9 +1,6 @@
 import Foundation
 
-/// One webhook configuration: where matching home events are POSTed, and
-/// what "matching" means. Device-local, not HomeKit — stored by the
-/// executor that approves the staging proposal (the fake in tests, the
-/// device config store on a real phone).
+/// Legacy device-local configuration.
 ///
 /// The configuration NEVER carries the webhook token. The token lives in
 /// the Keychain (`WebhookTokenStoring`) from the moment the proposal is

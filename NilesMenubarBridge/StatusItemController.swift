@@ -101,8 +101,9 @@ import AppKit
         else { showInbox() }
     }
 
-    @objc public func showInbox() {
+    private func showInbox() {
         guard let button = item?.button else { return }
+        send(.init(kind: .refresh, id: nil))
         view.prepareToShow()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()

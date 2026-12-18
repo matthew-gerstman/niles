@@ -2,7 +2,7 @@ import AppKit
 
 @MainActor
 final class InboxViewController: NSViewController {
-    private enum Page: Equatable { case inbox, settings, activity, request(String), bulk }
+    private enum Page: Equatable { case inbox, activity, request(String), bulk }
     private var page = Page.inbox
     private var back = Page.inbox
     private var inbox = Inbox()
@@ -75,7 +75,6 @@ final class InboxViewController: NSViewController {
         switch page {
         case .inbox: "Niles"
         case .bulk: review.first?.isUndo == true ? "Review Undos" : "Review Requests"
-        case .settings: "Settings"
         case .activity: "Recent Activity"
         case .request(let id): request(id)?.pending == true ? "Review" : "Activity"
         }
@@ -97,14 +96,8 @@ final class InboxViewController: NSViewController {
                 all.radius = 14
                 header.center(all, x: width - all.frame.width - 55)
             }
-            let gear = button("", symbol: "gearshape", color: .secondaryLabelColor) { $0.navigate(.settings) }
-            gear.setAccessibilityLabel("Settings")
-            gear.identifier = .init("Settings")
-            gear.toolTip = "Settings"
-            gear.fill = .labelColor.withAlphaComponent(0.08)
-            gear.radius = 15
-            gear.setFrameSize(.init(width: 30, height: 30))
-            header.center(gear, x: width - 46)
+            let connection = connectionIcon()
+            header.center(connection, x: width - connection.frame.width - 20)
         } else {
             header.center(button("Back", symbol: "chevron.left", color: .controlAccentColor) { owner in
                 if case .request = owner.page { owner.navigate(owner.back) }
@@ -127,7 +120,6 @@ final class InboxViewController: NSViewController {
         }
         switch page {
         case .bulk: reviewList(body)
-        case .settings: settings(body)
         case .activity: history(body, recent: false)
         case .request(let id):
             if let item = request(id) { body.append(card(item)) }
@@ -172,16 +164,26 @@ final class InboxViewController: NSViewController {
         let rule = NSBox(frame: .init(x: 0, y: 0, width: width - 12, height: 1))
         rule.boxType = .separator
         root.append(rule, centered: true)
-        let row = root.row(49)
-        row.center(button(copied ? "Copied" : "Copy Agent Prompt", symbol: copied ? "checkmark" : "doc.on.doc") {
-            $0.copyPrompt()
-        }, x: 12)
+        let row = root.row(54)
+        let copyTitle = copied ? "Copied" : "Copy Agent Prompt"
+        let glyph = symbol(copied ? "checkmark" : "doc.on.doc", size: 13, color: .labelColor)
+        let text = label(copyTitle, weight: .medium)
+        text.setAccessibilityElement(false)
+        let padding: CGFloat = 12
+        let spacing: CGFloat = 6
+        row.center(glyph, x: 12 + padding)
+        row.center(text, x: glyph.frame.maxX + spacing)
+        let copy = button("") { $0.copyPrompt() }
+        copy.identifier = .init("Copy Agent Prompt")
+        copy.setAccessibilityLabel(copyTitle)
+        let copyWidth = glyph.frame.width + spacing + text.frame.width + 2 * padding
+        copy.setFrameSize(.init(width: copyWidth, height: 34))
+        row.center(copy, x: 12)
         let quit = button("Quit Niles") { $0.action(.quit) }
         quit.keyEquivalent = "q"
         quit.keyEquivalentModifierMask = [.command]
         quit.isEnabled = inbox.busyID == nil
-        row.center(quit, x: width - quit.frame.width - 43)
-        row.center(label("⌘Q", size: 12, color: .secondaryLabelColor), x: width - 40)
+        row.center(quit, x: width - quit.frame.width - 14)
     }
 
     private func copyPrompt() {
@@ -233,7 +235,7 @@ final class InboxViewController: NSViewController {
             empty.gap(15)
             body.append(empty)
         }
-        if expanded.isEmpty { history(body, recent: true) }
+        history(body, recent: true)
     }
 
     private func beginReview(undos: Bool) {
@@ -277,21 +279,17 @@ final class InboxViewController: NSViewController {
             row.place(text, x: 29, y: 0)
             row.place(label(item.client, size: 12, color: .secondaryLabelColor, width: text.frame.width),
                       x: 29, y: text.frame.height + 2)
-            row.center(symbol(open ? "chevron.down" : "chevron.right", size: 11), x: row.available - 16)
-            let disclosure = button("") { owner in
+            disclosure(in: row, title: title, id: "details-" + item.id, open: open, leadingInset: 26) { owner in
                 if open { owner.opened.remove(item.id) } else { owner.opened.insert(item.id) }
                 owner.rebuild()
             }
-            disclosure.identifier = .init("details-" + item.id)
-            disclosure.setAccessibilityLabel((open ? "Hide details for " : "Show details for ") + title)
-            disclosure.frame = row.bounds.divided(atDistance: 26, from: .minXEdge).remainder
-            row.addSubview(disclosure)
             if open {
                 for group in item.groups {
-                    for line in ([group.title] + group.lines) where !line.isEmpty {
-                        list.append(label(line, size: 12, color: .secondaryLabelColor,
-                                          width: text.frame.width, wrap: true), space: 5, centered: true)
+                    if !group.title.isEmpty {
+                        list.append(label(group.title, size: 12, weight: .medium, width: text.frame.width, wrap: true),
+                                    space: 9, centered: true)
                     }
+                    detailLines(group.lines, in: list, width: text.frame.width)
                 }
             }
         }
@@ -317,8 +315,8 @@ final class InboxViewController: NSViewController {
         let row = root.row(58)
         let verb = undoing ? "Undo" : "Approve"
         let noun = undoing ? "Change" : "Request"
-        let title = "\(verb) \(selected.count) \(noun)\(selected.count == 1 ? "" : "s")"
-        let confirm = button(title, color: .white) { owner in
+        let title = selected.isEmpty ? verb : "\(verb) \(selected.count) \(noun)\(selected.count == 1 ? "" : "s")"
+        let confirm = button(title, color: selected.isEmpty ? .labelColor : .white) { owner in
             guard owner.page == .bulk, owner.selection == selected, owner.inbox.busyID == nil else { return }
             owner.navigate(.inbox)
             owner.send?(.init(kind: .approveAll, id: nil, ids: selected.map(\.id)))
@@ -423,48 +421,31 @@ final class InboxViewController: NSViewController {
         return panel
     }
 
-    private func settings(_ body: InboxColumn) {
-        let notifications = panel()
-        let row = notifications.row(28)
-        row.center(tile("bell.fill", color: .systemRed, side: 28), x: 0)
-        let title = "Notify me about new requests"
-        row.center(label(title, weight: .medium), x: 38)
-        let toggle = NSSwitch()
-        toggle.sizeToFit()
-        toggle.state = inbox.notifications ? .on : .off
-        toggle.identifier = .init("Notifications")
-        toggle.setAccessibilityLabel(title)
-        toggle.target = self
-        toggle.action = #selector(toggleNotifications)
-        row.trailing(toggle)
-        notifications.gap(14)
-        body.append(notifications)
+    private func connectionIcon() -> NSView {
+        let state: (badge: String, color: NSColor, description: String)
+        switch inbox.access {
+        case "ready":
+            let home = inbox.home.isEmpty ? "Apple Home" : inbox.home
+            state = ("checkmark.circle.fill", .systemGreen, "Connected to \(home)")
+        case "loading":
+            state = ("ellipsis.circle.fill", .systemGray, "Connecting to Apple Home…")
+        default:
+            state = ("exclamationmark.circle.fill", .systemOrange, "Apple Home unavailable")
+        }
 
-        section("Agent Setup", in: body)
-        let setup = panel()
-        let prompt = setup.row(28)
-        prompt.center(tile("terminal.fill", color: .systemGray, side: 28), x: 0)
-        prompt.center(label("Agent Prompt", weight: .medium), x: 38)
-        prompt.trailing(button(copied ? "Copied" : "Copy", color: .controlAccentColor) { $0.copyPrompt() })
-        setup.append(label("Paste the prompt into your agent on this Mac.", color: .secondaryLabelColor,
-                           width: setup.available, wrap: true), space: 12)
-        setup.gap(14)
-        body.append(setup)
-
-        section("Home Access", in: body)
-        let home = panel()
-        let connection = home.row(28)
-        connection.center(tile("house.fill", side: 28), x: 0)
-        let status = inbox.access == "ready" ? "Connected" : inbox.access == "loading" ? "Connecting…" : "Unavailable"
-        connection.trailing(label(status, size: 12, color: .secondaryLabelColor))
-        connection.center(label(inbox.home.isEmpty ? "Apple Home" : inbox.home, weight: .medium, width: 190), x: 38)
-        home.append(label("While Niles is open, apps on this Mac can read your home. You approve every change.",
-                          color: .secondaryLabelColor, width: home.available, wrap: true), space: 12)
-        home.gap(14)
-        body.append(home)
+        let icon = InboxColumn(26)
+        icon.gap(24)
+        icon.place(symbol("house.fill", size: 17), x: 0, y: 1)
+        let badge = symbol(state.badge, size: 12, color: state.color)
+        badge.symbolConfiguration = .init(paletteColors: [.white, state.color])
+        icon.place(badge, x: icon.bounds.width - badge.frame.width, y: icon.bounds.height - badge.frame.height)
+        icon.toolTip = state.description
+        icon.setAccessibilityElement(true)
+        icon.setAccessibilityRole(.image)
+        icon.setAccessibilityLabel(state.description)
+        return icon
     }
 
-    @objc private func toggleNotifications() { action(.notifications) }
     private func action(_ kind: InboxAction.Kind, _ id: String? = nil) { send?(.init(kind: kind, id: id)) }
 
     private func card(_ item: Inbox.Request) -> NSView {
@@ -517,8 +498,16 @@ final class InboxViewController: NSViewController {
         return box
     }
 
+    private func detailLines(_ lines: [String], in column: InboxColumn, width: CGFloat) {
+        for line in lines where !line.isEmpty {
+            column.append(label(line, size: 12, color: .secondaryLabelColor, width: width, wrap: true),
+                          space: 4, centered: true)
+        }
+    }
+
     private func details(_ item: Inbox.Request, in box: InboxColumn) {
         let document = InboxColumn(box.available)
+        let maxHeight: CGFloat = 208
         for (index, group) in item.groups.enumerated() {
             if item.rename != nil && group.title.isEmpty { continue }
             if item.route != nil && item.moveCount == 1 && item.pending { continue }
@@ -526,23 +515,37 @@ final class InboxViewController: NSViewController {
                 let open = expanded.contains(index)
                 let singleGroup = item.pending && item.groups.count == 1 && item.moveCount > 1 && item.route != nil
                 let title = singleGroup ? (open ? "Hide Changes" : "Show Changes") : group.title
-                let toggle = button(title, symbol: open ? "chevron.down" : "chevron.right", color: .controlAccentColor) {
+                if document.bounds.height > 0 {
+                    let rule = NSBox(frame: NSRect(x: 0, y: 0, width: document.available - 12, height: 1))
+                    rule.boxType = .separator
+                    document.append(rule, centered: true)
+                }
+                let text = label(title, weight: .medium, width: document.available - 36, wrap: true)
+                let row = document.row(max(34, text.frame.height + 14))
+                row.center(text, x: 6)
+                disclosure(in: row, title: group.title, id: "group-\(index)", open: open) {
                     if open { $0.expanded.remove(index) } else { $0.expanded.insert(index) }
                     $0.rebuild()
                 }
-                toggle.identifier = .init("group-\(index)")
-                toggle.toolTip = group.title
-                toggle.lineBreakMode = .byTruncatingTail
-                toggle.alignment = .left
-                toggle.setFrameSize(.init(width: document.available - 10, height: 27))
-                document.append(toggle)
                 if !open { continue }
-            }
-            for value in group.lines {
-                document.append(label(value, width: document.available - 12, wrap: true), space: 7)
+                // Keep the collapse button above a long list of devices.
+                if singleGroup {
+                    let devices = InboxColumn(document.available)
+                    detailLines(group.lines, in: devices, width: devices.available - 12)
+                    devices.gap(4)
+                    box.append(document, space: 10)
+                    box.append(limited(devices, height: maxHeight - row.bounds.height, key: item.id))
+                    return
+                }
+                detailLines(group.lines, in: document, width: document.available - 12)
+                document.gap(9)
+            } else {
+                for value in group.lines {
+                    document.append(label(value, width: document.available - 12, wrap: true), space: 7)
+                }
             }
         }
-        if document.frame.height > 0 { box.append(limited(document, height: 168, key: item.id), space: 10) }
+        if document.frame.height > 0 { box.append(limited(document, height: maxHeight, key: item.id), space: 10) }
     }
 
     private func workingState(_ item: Inbox.Request, in box: InboxColumn) {

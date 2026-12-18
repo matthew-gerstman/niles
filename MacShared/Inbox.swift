@@ -5,7 +5,6 @@ struct Inbox: Codable, Equatable {
     var version = 1
     var home = ""
     var access = "loading"
-    var notifications = false
     var problem: String?
     var requests: [Request] = []
     var busyID: String?
@@ -63,7 +62,7 @@ struct Inbox: Codable, Equatable {
 
 struct InboxAction: Codable {
     enum Kind: String, Codable {
-        case approve, approveAll, decline, undo, resume, check, notifications, retry, quit, sleep, wake
+        case approve, approveAll, decline, undo, resume, check, refresh, retry, quit, sleep, wake
     }
     let kind: Kind
     let id: String?

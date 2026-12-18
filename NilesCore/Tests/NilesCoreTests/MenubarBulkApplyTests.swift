@@ -2,14 +2,6 @@ import Foundation
 import Testing
 @testable import NilesCore
 
-/// The menubar popover's bulk-apply and queue-rendering rules (spec
-/// art_nM0AhJg8, W6): Approve All runs the proposal store's existing
-/// sequential apply with read-back evidence per step; a partial failure
-/// names the failure and leaves every applied step undoable; the popover's
-/// three decision-bearing states (queued, empty, partial failure) derive
-/// purely from queue state. All over `FakeHomeKitService` — the menubar
-/// app target ships without tests by the same policy as the phone app, so
-/// the logic it renders lives in NilesCore and is pinned here.
 @Suite struct MenubarBulkApplyTests {
 
     // MARK: - Fixtures
@@ -210,55 +202,6 @@ import Testing
         #expect(
             MenubarQueueState.of(stagedCount: 0, destructiveCount: 0, lastBulkOutcome: outcome)
                 == .empty
-        )
-    }
-
-    // MARK: - The queue store's bulk outcome lifecycle
-
-    /// The menubar popover reads `lastBulkOutcome` off the queue store; a
-    /// new staged proposal must clear it (the banner describes the last
-    /// run, and the queue has moved on).
-    @MainActor
-    @Test func newStagedProposalClearsTheBulkOutcome() async throws {
-        let fake = FakeHomeKitService(graph: Self.seededGraph)
-        let coordinator = ServerCoordinator(
-            homeKitService: fake, proposalStoreFile: nil
-        )
-        let queue = LiveQueueStore(coordinator: coordinator, activityLog: ActivityLog())
-        let store = coordinator.proposalStore!
-        let core = CRUDCore(store: store)
-
-        let room = try await core.update(.room, id: "room-1", .name("Studio"))
-        queue.applyProposals([Self.row(for: room)])
-
-        await queue.approveAllAndWait()
-        let outcome = queue.lastBulkOutcome
-        #expect(outcome?.isPartialFailure == false)
-        #expect(outcome?.applied.count == 1)
-        #expect(outcome?.applied.first?.verification == .verified)
-
-        // A NEW staged arrival clears the banner.
-        let zone = try await core.create(.zone, .newZone(homeId: "home-1", name: "Attic"))
-        queue.applyProposals([Self.row(for: zone)])
-        #expect(queue.lastBulkOutcome == nil)
-    }
-
-    // MARK: - Row helpers
-
-    private static func row(for proposal: Proposal) -> NilesProposal {
-        NilesProposal(
-            id: proposal.id,
-            tool: proposal.tool,
-            title: proposal.title,
-            agentName: "test",
-            createdAt: proposal.createdAt,
-            isDestructive: proposal.isDestructive,
-            evidence: proposal.evidence,
-            diff: [],
-            context: [],
-            changes: [],
-            state: proposal.state,
-            revertsProposalId: proposal.revertsProposalId
         )
     }
 }

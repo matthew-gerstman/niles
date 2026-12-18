@@ -1,23 +1,6 @@
 import Foundation
 
-/// The capped, pruned, persisted log of home events (the spec's W4 event
-/// store). Greenfield: Niles previously recorded proposal lifecycle only
-/// (`ActivityLog`); nothing recorded what the house did.
-///
-/// Two policies the spec requires and tests pin:
-/// - **Cap + prune.** The store holds the newest `capacity` events and
-///   prunes the oldest — characteristic changes can be chatty, and an
-///   unbounded file growing on a phone is the failure the acceptance
-///   criteria name ("an event store that grows unbounded").
-/// - **Honest gaps.** Capture is foreground-only, so the store records
-///   capture boundaries (`beginCapture` / `endCapture`) and interpolates an
-///   explicit gap marker into query results between them. A gap in the log
-///   reads as a gap — the same honesty rule as the read-back evidence.
-///
-/// Persistence follows the in-repo JSON-file precedent (`ActivityLog`): one
-/// file rewritten per append stays fast at this scale (the cap bounds the
-/// file), and a corrupt file degrades to empty with the corruption logged,
-/// never silent.
+/// Keep a bounded event history and record gaps across sleep and relaunch.
 public actor HomeEventStore {
     /// Newest `capacity` events are kept; older ones are pruned on append.
     public static let capacity = 500
@@ -107,7 +90,7 @@ public actor HomeEventStore {
 
     // MARK: - Capture lifecycle (the gap markers)
 
-    /// Capture is (re)running — foregrounded, or the app relaunched. Closes
+    /// Capture is (re)running — after wake or relaunch. Closes
     /// any open gap. Idempotent.
     public func beginCapture() {
         if let start = pendingGapStart {

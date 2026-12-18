@@ -3,7 +3,7 @@
 /// Mirrors the spec's read surface — homes, rooms with their accessory
 /// assignments, zones, scenes, service groups, and triggers — delivered as
 /// one consistent snapshot per call. The snapshot is the unit of consistency:
-/// each MCP read tool projects a slice of a single graph, so concurrent agent
+/// each read tool projects a slice of a single graph, so concurrent agent
 /// calls can never observe a half-applied HomeKit change across tools.
 ///
 /// The protocol is read-only by construction; mutations in Niles go through

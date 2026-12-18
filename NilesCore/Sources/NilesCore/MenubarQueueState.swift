@@ -1,11 +1,6 @@
 import Foundation
 
-/// The menubar popover's decision-bearing states — the spec mock's three
-/// faces of the queue (spec art_nM0AhJg8, W6): queued, empty, and partial
-/// failure from Approve All. Pure derivation so the rendering rules are
-/// directly testable (the menubar app target ships without tests by the
-/// same policy as the phone app; the logic lives here where the suite can
-/// pin it).
+/// Derive the queue state from pending requests and the last bulk decision.
 public enum MenubarQueueState: Equatable, Sendable {
 
     /// Queue clear — nothing staged.

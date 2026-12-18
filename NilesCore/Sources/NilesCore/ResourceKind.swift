@@ -1,7 +1,7 @@
 import Foundation
 
 /// The resources the CRUD core answers, and the single source of truth that
-/// binds them to the named MCP tools that wrap them (spec art_nM0AhJg8,
+/// binds them to the named tools that wrap them (spec art_nM0AhJg8,
 /// "The CRUD core and the agent interface").
 ///
 /// Every parity feature becomes one entry here: W1's threshold operators are
@@ -112,7 +112,7 @@ public extension ResourceKind {
     }
 }
 
-/// The wrapper registry: resource kinds ↔ the named MCP tools that wrap them.
+/// The wrapper registry: resource kinds ↔ the named tools that wrap them.
 /// `resolveUnified` reads the create-kind table; the consistency test reads
 /// everything, so a write tool outside this registry — or a registry entry
 /// naming a tool that no longer exists — fails the build.

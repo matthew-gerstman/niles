@@ -2,7 +2,6 @@ import Foundation
 import HomeKit
 
 /// Accessory notifications supply characteristic changes and reachability.
-/// Scene timestamps are observed separately by the phone's snapshot diff.
 /// The Mac relies on these callbacks and does not poll the home.
 ///
 /// Delegate callbacks arrive on HomeKit's queues, so the mutable attachment

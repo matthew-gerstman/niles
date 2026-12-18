@@ -21,9 +21,7 @@ typealias EventRef = HomeGraph.EventRef
 /// `HomeKitService` backed by the real shared home database.
 ///
 /// Owns an `HMHomeManager` and walks its object graph into a `HomeGraph`
-/// snapshot on demand. iOS suspends HomeKit apps in the background, so this
-/// service runs while Niles is foregrounded — the same constraint the MCP
-/// server lives under (spec: foreground-only serving).
+/// snapshot on demand while the menu bar app is running.
 public actor HomeManagerHomeKitService: HomeKitService {
     /// Module-internal: the HomeKitWriting executor (its own file) reaches
     /// the live manager directly; nothing outside NilesCore can.

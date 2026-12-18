@@ -3,7 +3,7 @@ import Testing
 @testable import NilesCore
 
 /// The wrapper/registry consistency guarantee (spec art_nM0AhJg8): the named
-/// MCP tools are thin wrappers over the CRUD core, and this is enforced
+/// CLI tools are thin wrappers over the CRUD core, and this is enforced
 /// mechanically — a write tool the resource registry does not claim, a
 /// registry entry naming a tool that no longer exists, or a create-kind
 /// string that resolves to nothing, FAILS THE BUILD. Read tools bypass the
@@ -22,7 +22,7 @@ import Testing
     /// definitions are instance state over `ProposalStore`.
     private static let writeToolNames: Set<String> = {
         let store = ProposalStore(homeKit: FakeHomeKitService(graph: HomeGraph(homes: [])))
-        return Set(WriteToolRegistry(store: store).toolDefinitions.map(\.name))
+        return Set(WriteToolRegistry(store: store).tools.map(\.name))
     }()
 
     private var claimedTools: Set<String> {

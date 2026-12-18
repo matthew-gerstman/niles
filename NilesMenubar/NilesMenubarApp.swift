@@ -1,10 +1,9 @@
 import UIKit
 import NilesCore
-import UserNotifications
 
 @main
 @MainActor
-final class NilesMenubarApp: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+final class NilesMenubarApp: NSObject, UIApplicationDelegate {
     static func main() {
         UIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv,
                           NSStringFromClass(UIApplication.self), NSStringFromClass(Self.self))
@@ -13,12 +12,10 @@ final class NilesMenubarApp: NSObject, UIApplicationDelegate, UNUserNotification
     private let environment = MenubarEnvironment()
     private var bridge: NSObject?
     private var inbox = Inbox()
-    private var known = Set<String>()
     private var expiry: Task<Void, Never>?
     private var generation = 0
     private var decisionDates: [String: Date] = [:]
     private var starting = false
-    private let notificationsKey = "notifyOnRequest"
 
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
@@ -33,13 +30,10 @@ final class NilesMenubarApp: NSObject, UIApplicationDelegate, UNUserNotification
         let start = NSSelectorFromString("startWithDelegate:")
         guard controller.responds(to: start), controller.responds(to: NSSelectorFromString("render:")) else { return false }
         controller.perform(start, with: self)
-        UNUserNotificationCenter.current().delegate = self
-        inbox.notifications = !environment.isFixture && UserDefaults.standard.bool(forKey: notificationsKey)
         let skill = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/Skills/niles/SKILL.md")
         inbox.prompt = "Read the Niles skill at “\(skill.path)” and use its bundled command to check my Apple Home. I’ll review changes in Niles."
         render()
         Task {
-            known = Set(await environment.store.allProposals().map(\.id))
             observeStatus()
             await startHost()
             for await _ in environment.store.changes { await refresh() }
@@ -61,7 +55,8 @@ final class NilesMenubarApp: NSObject, UIApplicationDelegate, UNUserNotification
         inbox.problem = nil
         await environment.events.beginCapture()
         await environment.service?.startEventCapture(into: environment.events, subscribe: true)
-        await environment.coordinator.start()
+        await environment.store.revalidateAtLaunch()
+        environment.listener.start()
         await refresh()
         if let manager = environment.service {
             for _ in 0..<30 {
@@ -75,7 +70,7 @@ final class NilesMenubarApp: NSObject, UIApplicationDelegate, UNUserNotification
 
     private func observeStatus() {
         withObservationTracking {
-            _ = environment.coordinator.status
+            _ = environment.listener.status
         } onChange: { [weak self] in
             Task { @MainActor in
                 await self?.refresh()
@@ -98,8 +93,11 @@ final class NilesMenubarApp: NSObject, UIApplicationDelegate, UNUserNotification
             home = await manager.homeLabel()
         }
         guard revision == generation else { return }
-        if case .failed = environment.coordinator.status { inbox.access = "failed" }
-        else { inbox.access = access }
+        switch environment.listener.status {
+        case .running: inbox.access = access
+        case .stopped: inbox.access = "loading"
+        case .failed: inbox.access = "failed"
+        }
         inbox.home = home
         if let id = inbox.busyID, let count = progress[id] {
             inbox.completedMoves = max(inbox.completedMoves, count)
@@ -111,12 +109,6 @@ final class NilesMenubarApp: NSObject, UIApplicationDelegate, UNUserNotification
             if let decision = decisionDates[row.id], !row.pending { row.date = decision }
             return row
         }.sorted { $0.date > $1.date }
-        for request in inbox.pending where known.insert(request.id).inserted && inbox.notifications {
-            let content = UNMutableNotificationContent()
-            content.title = "Review a change in Niles"
-            content.body = request.title
-            try? await UNUserNotificationCenter.current().add(.init(identifier: request.id, content: content, trigger: nil))
-        }
         expiry?.cancel()
         if let next = inbox.pending.map(\.expiry).min() {
             expiry = Task { [weak self] in
@@ -151,27 +143,15 @@ final class NilesMenubarApp: NSObject, UIApplicationDelegate, UNUserNotification
             return
         case .quit:
             guard inbox.busyID == nil else { return }
-            await environment.coordinator.stop()
+            environment.listener.stop()
             await environment.events.endCapture()
             bridge?.perform(NSSelectorFromString("terminate"))
             return
         case .retry:
             await startHost()
             return
-        case .notifications:
-            inbox.problem = nil
-            if environment.isFixture {
-                inbox.notifications.toggle()
-                render()
-                return
-            }
-            if inbox.notifications { inbox.notifications = false }
-            else {
-                inbox.notifications = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) == true
-                if !inbox.notifications { inbox.problem = "Allow Niles notifications in System Settings." }
-            }
-            UserDefaults.standard.set(inbox.notifications, forKey: notificationsKey)
-            render()
+        case .refresh:
+            await refresh()
             return
         default: break
         }
@@ -271,20 +251,5 @@ final class NilesMenubarApp: NSObject, UIApplicationDelegate, UNUserNotification
         case let error as ProposalPlanner.PlannerError: return error.message
         default: return "Couldn’t complete the request. Check its status in Recent Activity."
         }
-    }
-
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
-        willPresent notification: UNNotification) async -> UNNotificationPresentationOptions { [.banner] }
-
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse) async {
-        let id = response.notification.request.identifier
-        await openRequest(id)
-    }
-
-    private func openRequest(_ id: String) {
-        inbox.focusID = id
-        render()
-        bridge?.perform(NSSelectorFromString("showInbox"))
     }
 }

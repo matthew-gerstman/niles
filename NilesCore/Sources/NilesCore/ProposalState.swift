@@ -1,6 +1,6 @@
 /// The lifecycle of a staged write proposal.
 ///
-/// Every mutating MCP tool stages one proposal envelope; nothing touches
+/// Every mutating tool stages one proposal envelope; nothing touches
 /// HomeKit until a human approves it on the device. Transitions follow the
 /// spec's state machine: `staged -> approved -> executed/failed`, with
 /// `staged -> denied/expired` ending a proposal without ever running it.

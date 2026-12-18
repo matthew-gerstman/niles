@@ -1,6 +1,5 @@
 import Foundation
 import Testing
-import MCP
 @testable import NilesCore
 
 /// Service-group membership read depth (Blueprint art_H3kJluSG, PR A): the
@@ -67,12 +66,12 @@ import MCP
         return try Self.decode(Self.textContent(result))
     }
 
-    private static func textContent(_ result: CallTool.Result) -> String {
-        guard case let .text(text, _, _) = result.content.first else {
-            Issue.record("Expected a text content block, got \(String(describing: result.content))")
+    private static func textContent(_ result: ToolResult) -> String {
+        guard case .success(let data) = result else {
+            Issue.record("Expected JSON data")
             return ""
         }
-        return text
+        return String(decoding: data, as: UTF8.self)
     }
 
     private static func decode<T: Decodable>(_ text: String, as type: T.Type = T.self) throws -> T {

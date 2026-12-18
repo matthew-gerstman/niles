@@ -1,6 +1,5 @@
 import Foundation
 import HomeKit
-import MCP
 import Testing
 
 @testable import NilesCore
@@ -27,23 +26,19 @@ import Testing
             ])
     }
 
-    @Test func localAccessRequiresNativeLoopback() {
-        let access = LocalAccess(port: 8902)
-        func blocked(_ host: String = "127.0.0.1:8902", _ headers: [String: String] = [:], method: String = "POST")
-            -> Bool
-        {
-            let request = MCP.HTTPRequest(
-                method: method, headers: headers.merging(["Host": host]) { _, new in new }, body: Data(), path: "/mcp"
-            )
-            return access.authorize(request) != nil
+    @Test func invalidCommandsNeverStageChanges() async throws {
+        let store = ProposalStore(homeKit: FakeHomeKitService(graph: graph), configurationOnly: true)
+        let commands = LocalCommands(store: store)
+        for input in [
+            #"{"method":"initialize","params":{}}"#, #"{"name":"approve","arguments":{}}"#,
+            #"{"name":"execute_scene","arguments":{"sceneId":"scene"}}"#,
+            #"{"name":"create","arguments":{"kind":"webhook"}}"#,
+            #"{"name":"rename","arguments":[]}"#
+        ] {
+            let reply = await commands.handle(Data(input.utf8))
+            #expect(try JSONDecoder().decode([String: String].self, from: reply)["commandError"] != nil)
         }
-        #expect(!blocked())
-        #expect(!blocked("localhost:8902"))
-        #expect(blocked("localhost:1234"))
-        #expect(blocked("example.org:8902"))
-        #expect(blocked(method: "OPTIONS"))
-        #expect(blocked("localhost:8902", ["origin": "null"]))
-        #expect(blocked("localhost:8902", ["Sec-Fetch-Site": "same-origin"]))
+        #expect(await store.allProposals().isEmpty)
     }
 
     @Test(arguments: ["conditions", "timeWindow", "durationSeconds", "actions"])
@@ -95,6 +90,14 @@ import Testing
         #expect(
             result.evidence.map(\.verification) == Array(repeating: .verified, count: 11) + [.writeFailed]
                 + Array(repeating: .notRun, count: 28))
+        let lookup = try JSONSerialization.data(withJSONObject: [
+            "name": "get_proposal", "arguments": ["proposalId": request.id]
+        ])
+        let reply = await LocalCommands(store: store).handle(lookup)
+        let body = try #require(JSONSerialization.jsonObject(with: reply) as? [String: Any])
+        #expect(body["commandError"] == nil)
+        #expect(body["state"] as? String == "failed")
+        #expect((body["evidence"] as? [[String: Any]])?.count == 40)
         let partial = await fake.graph
         #expect(partial.homes[0].rooms[1].accessories.count == 11)
         let reopened = ProposalStore(homeKit: fake, persistence: file)
@@ -153,7 +156,7 @@ import Testing
     }
 
     @Test func nativeAutomationRenameAndUndoKeepLinks() async throws {
-        let initial = GatewayContractTests.seededGraph
+        let initial = CommandContractTests.seededGraph
         let fake = FakeHomeKitService(graph: initial)
         let store = ProposalStore(homeKit: fake)
         let staged = try await store.stage(
@@ -169,7 +172,7 @@ import Testing
     }
 
     @Test func displayTypeUndoResetsTheSameService() async throws {
-        let initial = GatewayContractTests.seededGraph
+        let initial = CommandContractTests.seededGraph
         let fake = FakeHomeKitService(graph: initial)
         let store = ProposalStore(homeKit: fake)
         let staged = try await store.stage(
@@ -186,7 +189,7 @@ import Testing
     }
 
     @Test func lockReadRefusesUnknownStateOrWrongService() async throws {
-        var initial = GatewayContractTests.seededGraph
+        var initial = CommandContractTests.seededGraph
         initial.homes[0].rooms[0].accessories[0].services[0].characteristics = [
             .init(
                 id: "state",
@@ -194,11 +197,12 @@ import Testing
         ]
         let fake = FakeHomeKitService(graph: initial)
         let store = ProposalStore(homeKit: fake)
-        var args: [String: Value] = [
+        var args: [String: ToolArgument] = [
             "homeId": .string("home-1"), "accessoryId": .string("acc-1"), "serviceId": .string("svc-1"),
         ]
         let result = await LocalTools.call("get_lock_state", args, store: store)
-        #expect(result?.structuredContent?.objectValue?["state"] == .string("secured"))
+        guard case .success(let data) = result else { Issue.record("Missing lock state"); return }
+        #expect(try JSONDecoder().decode([String: String].self, from: data)["state"] == "secured")
         initial.homes[0].rooms[0].accessories[0].services[0].characteristics[0].valueDescription = nil
         await fake.setGraph(initial)
         #expect(await LocalTools.call("get_lock_state", args, store: store)?.isError == true)
@@ -225,7 +229,7 @@ import Testing
 extension MacReviewTests {
     @Test(arguments: ["everyEntry", "everyExit", "firstEntry", "lastExit"])
     func presenceIsStoredAsANativeEvent(_ transition: String) async throws {
-        let fake = FakeHomeKitService(graph: GatewayContractTests.seededGraph)
+        let fake = FakeHomeKitService(graph: CommandContractTests.seededGraph)
         let store = ProposalStore(homeKit: fake)
         let users = transition.hasPrefix("every") ? "currentUser" : "homeUsers"
         let request = try await store.stage(
@@ -249,7 +253,7 @@ extension MacReviewTests {
     }
 
     @Test func weekdayReadBackMustMatchTheApprovedSchedule() async throws {
-        let fake = FakeHomeKitService(graph: GatewayContractTests.seededGraph)
+        let fake = FakeHomeKitService(graph: CommandContractTests.seededGraph)
         let store = ProposalStore(homeKit: fake)
         let request = try await store.stage(tool: "update", arguments: [
             "entityId": .string("trigger-1"),
@@ -282,7 +286,7 @@ extension MacReviewTests {
     }
 
     @Test func existingSceneDoesNotProveItIsLinked() {
-        let graph = GatewayContractTests.seededGraph
+        let graph = CommandContractTests.seededGraph
         let operation = HomeKitOperation.addEventTrigger(
             homeId: "home-1", name: "Old", events: [], endEvents: [], executeOnce: false, sceneId: nil)
         let evidence = ProposalEvidenceCollector.collect(
@@ -293,7 +297,7 @@ extension MacReviewTests {
 
 extension MacReviewTests {
     @Test func reschedulingPreservesIdentityLinksAndEnabledState() async throws {
-        var initial = GatewayContractTests.seededGraph
+        var initial = CommandContractTests.seededGraph
         let date = Date(timeIntervalSince1970: 2_100_000_000)
         initial.homes[0].triggers[0].detail = .timer(fireDate: date, recurrence: ["day": 1])
         let fake = FakeHomeKitService(graph: initial)
@@ -312,7 +316,7 @@ extension MacReviewTests {
     }
 
     @Test func exactEventReplacementPreservesTheOtherEventAndRefusesDrift() async throws {
-        var initial = GatewayContractTests.seededGraph
+        var initial = CommandContractTests.seededGraph
         var first = HomeGraph.EventRef(type: "significantTime", characteristicType: nil, valueDescription: "sunrise")
         first.eventId = "event"
         let other = HomeGraph.EventRef(type: "significantTime", characteristicType: nil, valueDescription: "sunset")
@@ -415,16 +419,16 @@ extension MacReviewTests {
         #expect(room.zone == nil)
         let registry = ReadToolRegistry(service: FakeHomeKitService(graph: initial))
         for (tool, args) in [
-            ("get_details", ["kind": Value.string("room"), "id": .string("office")]),
-            ("get_rooms", ["detail": Value.string("full")]),
+            ("get_details", ["kind": ToolArgument.string("room"), "id": .string("office")]),
+            ("get_rooms", ["detail": ToolArgument.string("full")]),
             ("get_rooms", [:])
         ] {
             let result = await registry.call(name: tool, arguments: args)
-            guard case let .text(text, _, _) = result.content.first else {
+            guard case let .success(data) = result else {
                 Issue.record("Missing room data")
                 return
             }
-            let json = try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+            let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
             let rooms = json["rooms"] as? [[String: Any]]
             let office = try #require((json["object"] as? [String: Any]) ?? rooms?.first { $0["id"] as? String == "office" })
             let zones = try #require(office["zones"] as? [[String: String]])
@@ -437,7 +441,7 @@ extension MacReviewTests {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = ProposalStoreFile(directory: dir)
-        let initial = GatewayContractTests.seededGraph
+        let initial = CommandContractTests.seededGraph
         let fake = FakeHomeKitService(graph: initial)
         let old = ProposalStore(homeKit: fake, persistence: file)
         let rename = try await old.stage(tool: "rename", arguments: [
@@ -505,7 +509,7 @@ extension MacReviewTests {
     }
 
     @Test func renamedSceneTargetRequiresANewReview() async throws {
-        var home = GatewayContractTests.seededGraph
+        var home = CommandContractTests.seededGraph
         let fake = FakeHomeKitService(graph: home)
         let store = ProposalStore(homeKit: fake, configurationOnly: true)
         let pending = try await store.stage(tool: "create", arguments: [

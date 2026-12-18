@@ -1,9 +1,6 @@
 import Foundation
 
-/// Pure graph-diff -> home events: given the previous snapshot and the
-/// current one, what did the house do in between? This is the capture logic
-/// the 1-second poll runs (`LiveNilesStore.refresh`): Niles reads a fresh
-/// graph every poll already, so the diff costs one walk of two value types.
+/// Compare two snapshots to infer home events.
 ///
 /// Three observations come out, mirroring the delegate events HomeKit can
 /// also deliver (`HomeManagerEventObserver`):

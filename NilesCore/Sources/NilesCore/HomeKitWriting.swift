@@ -632,11 +632,11 @@ extension TriggerEventSpec: Codable {
 /// DISABLED trigger, and arming one is its own `setTriggerEnabled` operation
 /// — a separate proposal the human approves separately.
 public enum HomeKitOperation: Codable, Sendable, Equatable, Hashable {
-    /// Saved scene actions describe future behavior. Only top-level operations
-    /// that issue a device command are excluded from configuration reviews.
-    var controlsDevice: Bool {
+    /// Saved scene actions are configuration. Live controls and legacy webhooks are not.
+    var excludedFromConfiguration: Bool {
         switch self {
-        case .writeCharacteristic, .executeActionSet, .identifyAccessory, .unblockAccessory: true
+        case .writeCharacteristic, .executeActionSet, .identifyAccessory, .unblockAccessory,
+             .configureWebhook, .removeWebhook: true
         default: false
         }
     }

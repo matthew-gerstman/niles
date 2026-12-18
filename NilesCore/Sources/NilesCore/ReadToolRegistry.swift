@@ -1,31 +1,6 @@
 import Foundation
-import MCP
 
-/// The read-only MCP tools over the home graph, and their dispatch.
-///
-/// Read tools answer in-band (spec): each call takes one consistent
-/// `HomeKitService` snapshot and projects a slice of it — no proposal, no
-/// staging.
-///
-/// Two tools are the consolidated read surface (Blueprint art_34OYtrUm,
-/// "Read layer"): `search(query)` resolves names to typed candidates with
-/// ids, and `get_details` is lean by default (no-argument: a whole-home
-/// summary with no characteristic payloads) and full per object
-/// (kind + id). List-bearing reads — search, deep `get_details`,
-/// `get_rooms(detail: "full")` — are paginated (Blueprint art_cALBqyxV):
-/// every page is a bounded serialization under the response cap, continued
-/// with an opaque `nextCursor` until it is absent, so nothing is truncated
-/// or refused for scale. The cap remains as a backstop for defects (a
-/// single list item too big to return).
-///
-/// The six per-type tools predate the consolidated surface and stay
-/// registered and functional for compatibility; their descriptions mark
-/// them deprecated in favor of `search` + `get_details`. All six take no
-/// arguments and return their slice across every home.
-///
-/// The transport layer composes this registry into the MCP server: it wires
-/// `tools` into its `tools/list` result and routes `tools/call` for these
-/// names to `call(name:arguments:)`.
+/// Read a consistent home graph and paginate large results for the CLI.
 public struct ReadToolRegistry: Sendable {
     public let service: any HomeKitService
 
@@ -46,14 +21,7 @@ public struct ReadToolRegistry: Sendable {
         Set(tools.map(\.name))
     }
 
-    /// The full registry tool definitions — the source of truth the agent
-    /// toolset generator projects into session tools.
-    public var toolDefinitions: [Tool] { Self.toolDefinitions }
-
-    /// Answers one `tools/call` for a read tool. Unknown tool names and graph
-    /// read failures return `isError` results rather than throwing, so the
-    /// agent sees the failure in-band.
-    public func call(name: String, arguments: [String: Value]? = nil) async -> CallTool.Result {
+    public func call(name: String, arguments: [String: ToolArgument]? = nil) async -> ToolResult {
         do {
             if name == "get_events" {
                 // The event log does not read the home graph — answer
@@ -90,11 +58,6 @@ public struct ReadToolRegistry: Sendable {
                 guard let limit = Self.pageLimit(arguments) else {
                     return Self.errorResult("Invalid arguments: limit must be a positive integer.")
                 }
-                // `detailsView` returns a finished `CallTool.Result` (cap
-                // handling can downgrade to an in-band error) — return it
-                // directly. Passing it through `result(_:)` would encode the
-                // CallTool.Result envelope as the projection, double-wrapping
-                // the summary under a "content" key.
                 return Self.detailsView(
                     graph,
                     kind: arguments?["kind"]?.stringValue,
@@ -152,7 +115,7 @@ public struct ReadToolRegistry: Sendable {
                     "category": .object(["type": .string("string"), "description": .string("Only devices of this category, e.g. lightbulb.")]),
                     "query": .object([
                         "type": .string("string"),
-                        "description": .string(NilesAgentSurface.queryDescription),
+                        "description": .string(HomeSearch.queryDescription),
                     ]),
                     "cursor": .object([
                         "type": .string("string"),
@@ -289,36 +252,24 @@ public struct ReadToolRegistry: Sendable {
         ),
     ]
 
-    // Only the phone compares scene timestamps between snapshots. The
-    // Mac subscribes to accessory value and reachability callbacks.
-    #if targetEnvironment(macCatalyst)
     static let eventTypeValues = [
         HomeEvent.Kind.characteristicChange.rawValue,
         HomeEvent.Kind.reachability.rawValue,
     ]
     static let captureDescription = "Niles records accessory changes and reachability while open. A gap marks unobserved time."
-    #else
-    static let eventTypeValues = HomeEvent.Kind.allCases.map(\.rawValue)
-    static let captureDescription = "Foreground-only on iPhone. A gap marks unobserved time."
-    #endif
     static let getEventsDescription =
         "Read observed home events, newest first. Filter by accessoryId, type and since. " + captureDescription
 
-    private static let emptyObjectSchema: Value = .object([
+    private static let emptyObjectSchema: ToolArgument = .object([
         "type": .string("object"),
         "properties": .object([:]),
     ])
 
-    /// Shared plain-language descriptions — the compact text proven in the
-    /// v9 agent catalog, carried so both projections say the same thing
-    /// about the same tool (the MCP server lists it verbatim).
     static let searchDescription =
         "Find objects across the home: rooms, zones, scenes, service groups, triggers, and accessories. Queries may be multi-word — every word must match, so prefer simple terms or a room name (e.g. \"office lights\"). Accessories also match their owning room's name and their service type (lights, fans, locks, thermostats, speakers, TVs, cameras, doorbells, garage doors, sensors, switches, outlets). When several match, ask which one they mean. Long result lists paginate: pass cursor from the previous nextCursor until it is absent; limit (default 100) tunes the page size."
     static let getDetailsDescription =
         "Read home state. No arguments: a lean whole-home summary — homes with counts, rooms with accessory names, zones, scenes as action counts, groups, and triggers, without characteristics. With kind and id: one object in full, including its characteristics. Deep list reads paginate: pass cursor from the previous nextCursor until it is absent; limit (default 100) tunes the page size."
 
-    /// Shared pagination-argument descriptions — one text for every
-    /// paginated tool's schema (the MCP server lists them verbatim).
     static let cursorArgDescription =
         "Opaque pagination cursor from the previous page's nextCursor. Omit for page one; repeat the same read (same query, or kind + id) until nextCursor is absent."
     static let limitArgDescription =
@@ -371,37 +322,37 @@ public struct ReadToolRegistry: Sendable {
     /// All search hits for `query`, in stable graph order — the list
     /// `search` pages over.
     private static func searchHits(_ graph: HomeGraph, query: String, homeId: String?, roomId: String?, category: String?) -> [SearchHit] {
-        let terms = NilesAgentSurface.searchTerms(query)
+        let terms = HomeSearch.searchTerms(query)
         var hits: [SearchHit] = []
         func add(_ hit: SearchHit) {
             if hit.kind == "accessory" || (roomId == nil && category == nil) { hits.append(hit) }
         }
         for home in graph.homes where homeId == nil || home.id == homeId {
-            for room in home.rooms where NilesAgentSurface.nameMatches(terms, name: room.name) {
+            for room in home.rooms where HomeSearch.nameMatches(terms, name: room.name) {
                 add(SearchHit(
                     kind: "room", id: room.id, name: room.name, homeId: home.id, homeName: home.name,
                     context: "\(room.accessories.count) accessories"
                 ))
             }
-            for zone in home.zones where NilesAgentSurface.nameMatches(terms, name: zone.name) {
+            for zone in home.zones where HomeSearch.nameMatches(terms, name: zone.name) {
                 add(SearchHit(
                     kind: "zone", id: zone.id, name: zone.name, homeId: home.id, homeName: home.name,
                     context: "zone of \(zone.roomIds.count) rooms"
                 ))
             }
-            for scene in home.scenes where NilesAgentSurface.nameMatches(terms, name: scene.name) {
+            for scene in home.scenes where HomeSearch.nameMatches(terms, name: scene.name) {
                 add(SearchHit(
                     kind: "scene", id: scene.id, name: scene.name, homeId: home.id, homeName: home.name,
                     context: "scene with \(scene.actions.count) actions"
                 ))
             }
-            for group in home.serviceGroups where NilesAgentSurface.nameMatches(terms, name: group.name) {
+            for group in home.serviceGroups where HomeSearch.nameMatches(terms, name: group.name) {
                 add(SearchHit(
                     kind: "group", id: group.id, name: group.name, homeId: home.id, homeName: home.name,
                     context: "group of \(group.services.count) services"
                 ))
             }
-            for trigger in home.triggers where NilesAgentSurface.nameMatches(terms, name: trigger.name) {
+            for trigger in home.triggers where HomeSearch.nameMatches(terms, name: trigger.name) {
                 add(SearchHit(
                     kind: "trigger", id: trigger.id, name: trigger.name, homeId: home.id, homeName: home.name,
                     context: trigger.isEnabled ? "enabled automation" : "disabled automation"
@@ -413,7 +364,7 @@ public struct ReadToolRegistry: Sendable {
                         let raw = accessory.category?.lowercased()
                         guard raw == category.lowercased() || raw?.split(separator: ".").last.map(String.init) == category.lowercased() else { continue }
                     }
-                    guard NilesAgentSurface.accessoryMatches(
+                    guard HomeSearch.accessoryMatches(
                         terms,
                         name: accessory.name,
                         roomName: room.name,
@@ -432,8 +383,8 @@ public struct ReadToolRegistry: Sendable {
 
     /// Serves one page of search hits; the cursor anchors on the query.
     private static func searchResult(
-        _ graph: HomeGraph, query: String, arguments: [String: Value]?, limit: Int
-    ) -> CallTool.Result {
+        _ graph: HomeGraph, query: String, arguments: [String: ToolArgument]?, limit: Int
+    ) -> ToolResult {
         let home = arguments?["homeId"]?.stringValue
         let room = arguments?["roomId"]?.stringValue
         let category = arguments?["category"]?.stringValue
@@ -627,13 +578,13 @@ public struct ReadToolRegistry: Sendable {
     }
 
     /// `get_details` dispatch: no arguments → the lean summary; kind + id →
-    /// one object in full, its list paginated. Returns a `CallTool.Result`
+    /// one object in full, its list paginated. Returns a `ToolResult`
     /// because backstop handling can downgrade to an in-band error (never a
     /// silent shortening).
     private static func detailsView(
         _ graph: HomeGraph, kind: String?, id: String?,
-        arguments: [String: Value]?, limit: Int
-    ) -> CallTool.Result {
+        arguments: [String: ToolArgument]?, limit: Int
+    ) -> ToolResult {
         switch (kind?.lowercased(), id) {
         case (nil, nil):
             // The lean summary is list-bearing (each home's rooms), so at
@@ -657,8 +608,8 @@ public struct ReadToolRegistry: Sendable {
     /// pages today — it dominates the summary's size at evidenced scale;
     /// the remaining homes' overviews stay whole.
     private static func pagedSummary(
-        _ graph: HomeGraph, arguments: [String: Value]?, limit: Int
-    ) -> CallTool.Result {
+        _ graph: HomeGraph, arguments: [String: ToolArgument]?, limit: Int
+    ) -> ToolResult {
         let summaries = graph.homes.map(HomeOverview.init)
         guard let primary = summaries.first else {
             return Self.cappedResult(
@@ -687,8 +638,8 @@ public struct ReadToolRegistry: Sendable {
     /// continued. Trigger reads have no list and answer whole.
     private static func objectDetails(
         _ graph: HomeGraph, kind: DetailKind, id: String,
-        arguments: [String: Value]?, limit: Int
-    ) -> CallTool.Result {
+        arguments: [String: ToolArgument]?, limit: Int
+    ) -> ToolResult {
         // The cursor's anchor names kind and id — a page from one read
         // cannot be passed to another.
         let anchorId = "\(kind.rawValue):\(id)"
@@ -827,7 +778,7 @@ public struct ReadToolRegistry: Sendable {
     /// the reads with no list to paginate (the lean summary, the deprecated
     /// whole-graph tools, trigger details): an oversized one is a defect
     /// report naming the cap — never silently shortened.
-    private static func cappedResult(_ projection: some Codable & Sendable, hint: String) -> CallTool.Result {
+    private static func cappedResult(_ projection: some Codable & Sendable, hint: String) -> ToolResult {
         do {
             let data = try encoder.encode(projection)
             guard data.count <= responseCap else {
@@ -835,7 +786,7 @@ public struct ReadToolRegistry: Sendable {
                     "Backstop: this read has no list to paginate and its \(data.count) characters exceed the \(responseCap)-character response cap, so it was not returned. \(hint)"
                 )
             }
-            return try Self.textResult(data)
+            return .success(data)
         } catch {
             return Self.errorResult("Failed to encode the read result: \(error)")
         }
@@ -866,7 +817,7 @@ public struct ReadToolRegistry: Sendable {
 
     /// The caller-settable page size: `limit` when given (a positive
     /// integer), otherwise `defaultPageLimit`. nil = invalid argument.
-    static func pageLimit(_ arguments: [String: Value]?) -> Int? {
+    static func pageLimit(_ arguments: [String: ToolArgument]?) -> Int? {
         guard let value = arguments?["limit"] else { return Self.defaultPageLimit }
         guard let parsed = value.intValue, parsed >= 1 else { return nil }
         return parsed
@@ -876,8 +827,7 @@ public struct ReadToolRegistry: Sendable {
 
     struct EventsView: Codable, Sendable {
         struct Entry: Codable, Sendable {
-            /// "event" or "gap" — a gap marks unobserved time (capture is
-            /// foreground-only), never a quiet home.
+            /// A gap marks unobserved time.
             let type: String
             let id: String
             let at: String
@@ -898,8 +848,8 @@ public struct ReadToolRegistry: Sendable {
     }
 
     private static func events(
-        arguments: [String: Value]?, eventStore: HomeEventStore?
-    ) async -> CallTool.Result {
+        arguments: [String: ToolArgument]?, eventStore: HomeEventStore?
+    ) async -> ToolResult {
         guard let eventStore else {
             return errorResult(
                 "Event capture is not wired into this instance — there is no event log to read."
@@ -970,7 +920,7 @@ public struct ReadToolRegistry: Sendable {
     }
 
     static func cursorCheck(
-        _ arguments: [String: Value]?, tool: String, anchorId: String, listPath: String
+        _ arguments: [String: ToolArgument]?, tool: String, anchorId: String, listPath: String
     ) -> CursorCheck {
         guard let raw = arguments?["cursor"]?.stringValue, !raw.isEmpty else { return .start }
         guard let cursor = Self.decodeCursor(raw) else {
@@ -1161,13 +1111,13 @@ public struct ReadToolRegistry: Sendable {
     /// so the fitter measures exactly what will ship.
     private static func pagedResult<Item: Codable & Sendable & Equatable>(
         _ units: [PageUnit<Item>],
-        arguments: [String: Value]?,
+        arguments: [String: ToolArgument]?,
         tool: String,
         anchorId: String,
         listPath: String,
         limit: Int,
         envelope: ([Item], String?, String?) -> any Codable & Sendable
-    ) -> CallTool.Result {
+    ) -> ToolResult {
         let offset: Int
         switch Self.cursorCheck(arguments, tool: tool, anchorId: anchorId, listPath: listPath) {
         case .invalid(let message):
@@ -1237,28 +1187,15 @@ public struct ReadToolRegistry: Sendable {
         return Self.encodedPage(page(lo))
     }
 
-    private static func encodedPage(_ projection: some Codable & Sendable) -> CallTool.Result {
+    private static func encodedPage(_ projection: some Codable & Sendable) -> ToolResult {
         do {
             let data = try encoder.encode(projection)
-            return try Self.textResult(data)
+            return .success(data)
         } catch {
             return Self.errorResult("Failed to encode the read result: \(error)")
         }
     }
 
-
-    private static func textResult(_ data: Data) throws -> CallTool.Result {
-        // One encode for both channels: the text body and the structured
-        // content mirror the same ISO-8601 JSON (the write registry's
-        // pattern — the SDK's `Value(_:)` conversion would emit Apple's
-        // reference-date doubles).
-        let structured = try? JSONDecoder().decode(Value.self, from: data)
-        return try CallTool.Result(
-            content: [.text(text: String(decoding: data, as: UTF8.self), annotations: nil, _meta: nil)],
-            structuredContent: structured ?? .null,
-            isError: false
-        )
-    }
 
     private static let projections: [String: @Sendable (HomeGraph) throws -> any Codable & Sendable] = [
         "get_homes": homesView,
@@ -1490,8 +1427,8 @@ public struct ReadToolRegistry: Sendable {
     /// list-bearing part of the projection.
     private static func fullRoomsResult(
         _ graph: HomeGraph, roomId: String?, accessoryId: String?,
-        arguments: [String: Value]?, limit: Int
-    ) -> CallTool.Result {
+        arguments: [String: ToolArgument]?, limit: Int
+    ) -> ToolResult {
         // The filters are part of the cursor's anchor — a page composed
         // with different filters re-derives a different list.
         let anchorId = "rooms filter room=\(roomId ?? "*") accessory=\(accessoryId ?? "*")"
@@ -1592,20 +1529,12 @@ public struct ReadToolRegistry: Sendable {
         DeviceMapProjection(homes: DeviceMapBuilder.homes(graph))
     }
 
-    private static func result(_ projection: some Codable & Sendable) throws -> CallTool.Result {
-        let data = try encoder.encode(projection)
-        return try CallTool.Result(
-            content: [.text(text: String(decoding: data, as: UTF8.self), annotations: nil, _meta: nil)],
-            structuredContent: try Value(projection),
-            isError: false
-        )
+    private static func result(_ projection: some Codable & Sendable) throws -> ToolResult {
+        .success(try encoder.encode(projection))
     }
 
-    private static func errorResult(_ message: String) -> CallTool.Result {
-        CallTool.Result(
-            content: [.text(text: message, annotations: nil, _meta: nil)],
-            isError: true
-        )
+    private static func errorResult(_ message: String) -> ToolResult {
+        .failure(message)
     }
 
     /// Pretty-printed, key-sorted, ISO-8601 JSON — stable output for agents

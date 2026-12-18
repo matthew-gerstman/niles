@@ -40,7 +40,8 @@ extension Inbox.Request {
         } else {
             if proposal.tool == ProposalStore.batchToolName && proposal.revertsProposalId == nil {
                 let count = proposal.card.compactMap { ProposalCardBanner.fields(of: $0.text) }.count
-                title = "Review \(count) changes"
+                let changes = count == 1 ? "1 change" : "\(count) changes"
+                title = waiting ? "Review \(changes)" : changes
             }
             var heading = ""
             var lines: [String] = []

@@ -1,10 +1,6 @@
 import Foundation
 
-/// The on-disk shape of the proposal store: every proposal (staged and
-/// decided), the execution detail behind staged ones, and the paired revert
-/// plans of executed ones. Per-proposal activity history lives separately in
-/// the activity log (`ActivityLog`), which the app layer writes through —
-/// this file is what the pipeline itself needs to resume.
+/// Saved requests, execution details and undo plans survive app restarts.
 public struct ProposalPersistedState: Codable, Sendable, Equatable {
     public var proposals: [Proposal] = []
     /// Operations behind each staged proposal — what approval would run.

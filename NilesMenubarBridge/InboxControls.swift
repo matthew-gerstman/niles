@@ -164,6 +164,7 @@ extension InboxViewController {
             button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
                 .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
             button.imagePosition = title.isEmpty ? .imageOnly : .imageLeading
+            button.imageHugsTitle = true
         }
         button.sizeToFit()
         button.setFrameSize(.init(width: ceil(button.frame.width) + 12, height: 29))
@@ -171,5 +172,17 @@ extension InboxViewController {
         button.target = button
         button.action = #selector(InboxButton.invoke)
         return button
+    }
+
+    func disclosure(in row: InboxColumn, title: String, id: String, open: Bool,
+                    leadingInset: CGFloat = 0, action: @escaping (InboxViewController) -> Void) {
+        let chevron = symbol(open ? "chevron.down" : "chevron.right", size: 11)
+        row.center(chevron, x: row.available - 12 - chevron.frame.width / 2)
+        let toggle = button("", action: action)
+        toggle.identifier = .init(id)
+        toggle.setAccessibilityLabel((open ? "Hide details for " : "Show details for ") + title)
+        toggle.setAccessibilityExpanded(open)
+        toggle.frame = row.bounds.divided(atDistance: leadingInset, from: .minXEdge).remainder
+        row.addSubview(toggle)
     }
 }

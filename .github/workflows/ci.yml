@@ -7,9 +7,7 @@ on:
 
 jobs:
   nilescore-tests:
-    name: NilesCore tests (iOS Simulator)
-    # macOS runner: the suite needs the iOS Simulator SDK (HomeKit is not in
-    # the macOS SDK — see NilesCore/Package.swift).
+    name: NilesCore tests (Mac Catalyst)
     runs-on: macos-15
     env:
       DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
@@ -34,7 +32,7 @@ jobs:
           set -o pipefail
           xcodebuild test \
             -scheme NilesCore \
-            -destination 'platform=iOS Simulator,name=iPhone 16' \
+            -destination 'platform=macOS,variant=Mac Catalyst' \
             -derivedDataPath .build/DerivedData \
             | tee test.log
           grep -q "\*\* TEST SUCCEEDED \*\*" test.log
