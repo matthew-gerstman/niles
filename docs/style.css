@@ -9,6 +9,14 @@
   -webkit-font-smoothing: antialiased;
 }
 
+html.home {
+  background: #0e1715;
+  color: #f5f5ec;
+}
+
+.home p, .home nav span { color: #bdcbc5; }
+.home em { color: #93e3b0; }
+
 * { box-sizing: border-box; }
 body { width: min(88%, 1190px); margin: auto; }
 h1, h2, h3, p, dl, dd { margin: 0; }
@@ -16,7 +24,7 @@ p { color: #4c5c51; text-wrap: pretty; }
 a { color: inherit; text-decoration: none; }
 :focus-visible { outline: 3px solid #0071d9; outline-offset: 4px; }
 
-header, nav, .brand, .github {
+header, nav, .brand, .actions, .actions a {
   display: flex;
   align-items: center;
 }
@@ -50,13 +58,20 @@ em { color: var(--green); letter-spacing: -.044em; }
   letter-spacing: -.014em;
 }
 
-.github {
+.actions { flex-wrap: wrap; gap: 14px; }
+.actions a {
+  min-height: 53px;
   gap: 11px;
   width: fit-content;
   padding: 16px 25px;
   border-radius: 40px;
   font-size: 16px;
   font-weight: 600;
+}
+
+.testflight { background: #93e3b0; color: #0e1715; }
+.testflight:hover { background: #acf4c6; }
+.github {
   color: #fffdf3;
   background: var(--green);
 }
@@ -204,7 +219,7 @@ button:active { transform: scale(.98); }
   .intro { text-align: center; }
   h1 { font-size: clamp(46px, 12.8vw, 85px); }
   .intro p { margin: 22px auto 25px; width: 100%; }
-  .github { margin: auto; }
+  .actions { justify-content: center; }
   .desktop { --position: 50%; }
   .popover { width: min(352px, 91%); }
   .features { grid-template-columns: 1fr; gap: 30px; padding: 36px 0; }
