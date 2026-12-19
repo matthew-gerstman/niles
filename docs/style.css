@@ -16,7 +16,7 @@ html.home {
   color: #f5f5ec;
 }
 
-.home p, .home nav span { color: #bdcbc5; }
+.home p { color: #bdcbc5; }
 .home :focus-visible:not(button) { outline-color: var(--green); }
 
 * { box-sizing: border-box; }
@@ -235,7 +235,6 @@ button:active { transform: scale(.98); }
 
 @media (max-width: 660px) {
   .home header { flex-direction: column; gap: 14px; padding-bottom: 0; }
-  .home nav { justify-content: space-between; width: min(100%, 420px); gap: 6px; }
 }
 
 @media (max-width: 520px) {
