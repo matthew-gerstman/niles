@@ -10,12 +10,14 @@
 }
 
 html.home {
+  --green: #93e3b0;
+  --rule: #40574e;
   background: #0e1715;
   color: #f5f5ec;
 }
 
 .home p, .home nav span { color: #bdcbc5; }
-.home em { color: #93e3b0; }
+.home :focus-visible:not(button) { outline-color: var(--green); }
 
 * { box-sizing: border-box; }
 body { width: min(88%, 1190px); margin: auto; }
@@ -45,7 +47,7 @@ nav a:hover { text-decoration: underline; text-underline-offset: 4px; }
 }
 
 h1 {
-  font: 400 clamp(60px, 7vw, 96px)/1.03 var(--serif);
+  font: 400 clamp(40px, 5.55vw, 76px)/1.03 var(--serif);
   letter-spacing: -.056em;
 }
 
@@ -58,25 +60,26 @@ em { color: var(--green); letter-spacing: -.044em; }
   letter-spacing: -.014em;
 }
 
-.actions { flex-wrap: wrap; gap: 14px; }
+.actions { gap: 12px; width: min(94%, 450px); }
 .actions a {
   min-height: 53px;
   gap: 11px;
-  width: fit-content;
-  padding: 16px 25px;
+  flex: 1 1 50%;
+  justify-content: center;
+  padding: 14px 10px;
   border-radius: 40px;
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 600;
 }
 
-.testflight { background: #93e3b0; color: #0e1715; }
+.testflight { background: var(--green); color: #0e1715; }
 .testflight:hover { background: #acf4c6; }
 .github {
-  color: #fffdf3;
-  background: var(--green);
+  color: #f5f5ec;
+  border: 1px solid #86ab98;
 }
 
-.github:hover { background: #0d3921; }
+.github:hover { background: #254438; }
 
 .features {
   border-top: 1px solid var(--rule);
@@ -197,6 +200,8 @@ button:hover { filter: brightness(.93); }
 button:active { transform: scale(.98); }
 
 @media (min-width: 801px) and (max-width: 1120px) {
+  .actions { flex-direction: column; width: min(95%, 310px); }
+  .actions a { width: 100%; }
   .desktop { min-height: 474px; }
   .popover { width: min(324px, 78%); }
   .popover h2 { height: 45px; }
@@ -217,9 +222,9 @@ button:active { transform: scale(.98); }
   header { padding: 24px 0; }
   .hero { grid-template-columns: 1fr; gap: 40px; margin: 38px 0; }
   .intro { text-align: center; }
-  h1 { font-size: clamp(46px, 12.8vw, 85px); }
+  .intro h1 { font-size: min(11.4vw, 74px); }
   .intro p { margin: 22px auto 25px; width: 100%; }
-  .actions { justify-content: center; }
+  .actions { margin: auto; width: 100%; max-width: 450px; }
   .desktop { --position: 50%; }
   .popover { width: min(352px, 91%); }
   .features { grid-template-columns: 1fr; gap: 30px; padding: 36px 0; }
@@ -228,12 +233,18 @@ button:active { transform: scale(.98); }
   .features p { margin: 0; }
 }
 
+@media (max-width: 660px) {
+  .home header { flex-direction: column; gap: 14px; padding-bottom: 0; }
+  .home nav { justify-content: space-between; width: min(100%, 420px); gap: 6px; }
+}
+
 @media (max-width: 520px) {
+  .actions { flex-direction: column; max-width: 320px; }
+  .actions a { width: 100%; }
   .brand { gap: 8px; font-size: 28px; }
   .brand img { width: 35px; height: 35px; }
   nav { font-size: 13px; gap: 16px; }
   .hero { margin-top: 25px; }
-  h1 { font-size: 14.5vw; }
   .status { gap: 9px; }
   .status svg:first-child { display: none; }
   .menubar { padding-inline: 12px; }
