@@ -9,12 +9,22 @@
   -webkit-font-smoothing: antialiased;
 }
 
+html.home {
+  color-scheme: dark;
+  --green: #93e3b0;
+  --ink: #f5f5ec;
+  --rule: #344640;
+  --muted: #bdcbc5;
+  --focus: #89caff;
+  background: #0e1715;
+}
+
 * { box-sizing: border-box; }
 body { width: min(88%, 1190px); margin: auto; }
 h1, h2, h3, p, dl, dd { margin: 0; }
-p { color: #4c5c51; text-wrap: pretty; }
+p { color: var(--muted, #4c5c51); text-wrap: pretty; }
 a { color: inherit; text-decoration: none; }
-:focus-visible { outline: 3px solid #0071d9; outline-offset: 4px; }
+:focus-visible { outline: 3px solid var(--focus, #0071d9); outline-offset: 4px; }
 
 header, nav, .brand, .github {
   display: flex;
@@ -26,7 +36,7 @@ header { justify-content: space-between; padding: 34px 0; }
 .brand img { border-radius: 24%; }
 nav { gap: 32px; font-size: 15px; font-weight: 500; }
 nav a { padding: 10px 0; }
-nav span { color: #617b67; }
+nav span { color: var(--muted, #617b67); }
 nav a:hover { text-decoration: underline; text-underline-offset: 4px; }
 
 .hero {
@@ -57,11 +67,11 @@ em { color: var(--green); letter-spacing: -.044em; }
   border-radius: 40px;
   font-size: 16px;
   font-weight: 600;
-  color: #fffdf3;
+  color: #0e251a;
   background: var(--green);
 }
 
-.github:hover { background: #0d3921; }
+.github:hover { background: #acf4c6; }
 
 .features {
   border-top: 1px solid var(--rule);
@@ -94,9 +104,9 @@ em { color: var(--green); letter-spacing: -.044em; }
   min-width: 0;
   aspect-ratio: 10 / 9;
   min-height: 460px;
-  background: #4d747b url("./dusk.webp") center / cover no-repeat;
+  background: linear-gradient(#08191e40, #08191e40), #243f45 url("./dusk.webp") center / cover no-repeat;
   border-radius: 26px;
-  color: #1d211e;
+  color: var(--ink);
   isolation: isolate;
 }
 
@@ -109,7 +119,7 @@ em { color: var(--green); letter-spacing: -.044em; }
   height: 35px;
   padding-inline: 19px;
   justify-content: space-between;
-  background: #122b2b69;
+  background: #0d2125b3;
   color: white;
   font-size: 13px;
   font-weight: 500;
@@ -120,7 +130,7 @@ em { color: var(--green); letter-spacing: -.044em; }
   position: absolute;
   left: var(--position);
   transform: translateX(-50%);
-  background: #ffffff40;
+  background: #ffffff29;
   border-radius: 9px;
   width: 54px;
   height: 28px;
@@ -136,10 +146,10 @@ em { color: var(--green); letter-spacing: -.044em; }
   top: 47px;
   padding: 0 11px 11px;
   border-radius: 23px;
-  background: #fffcf4df;
+  background: #182321eb;
   -webkit-backdrop-filter: saturate(1.2) blur(22px);
   backdrop-filter: saturate(1.2) blur(22px);
-  box-shadow: inset 0 0 0 1px #ffffffb3, 0 0 0 1px #24190518, 0 5px 14px #35220417, 0 20px 55px #25140135;
+  box-shadow: inset 0 0 0 1px #ffffff30, 0 5px 14px #0003, 0 20px 55px #0005;
 }
 
 .popover::before {
@@ -149,36 +159,36 @@ em { color: var(--green); letter-spacing: -.044em; }
   top: -7px;
   width: 17px;
   height: 17px;
-  background: #fffcf4;
+  background: #182321;
   transform: translateX(-50%) rotate(45deg);
   border-radius: 4px;
   clip-path: polygon(0 0, 87% 0, 0 87%);
 }
 
 .popover h2 { height: 51px; padding: 0 9px; font-weight: 600; font-size: 20px; justify-content: space-between; }
-.request { background: #ffffff94; padding: 15px; border-radius: 15px; font-size: 14px; }
+.request { background: #303c3a; padding: 15px; border-radius: 15px; font-size: 14px; }
 .scene { gap: 11px; }
 .scene svg { flex-shrink: 0; }
 .scene h3 { font-size: 15px; font-weight: 600; letter-spacing: -.015em; }
-#result { display: block; margin-top: 3px; font-size: 13px; color: #63635d; }
+#result { display: block; margin-top: 3px; font-size: 13px; color: var(--muted); }
 dl { margin: 12px 1px 14px; }
 dl div { padding: 6px 0; justify-content: space-between; }
-dl div + div { border-top: 1px solid #162a1717; }
-dd { color: #525550; }
+dl div + div { border-top: 1px solid #ffffff26; }
+dd { color: var(--muted); }
 .decisions { gap: 9px; }
 button {
   flex: 1;
   padding: 9px;
   font: 600 14px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  background: #12231c17;
+  background: #51615e;
   color: inherit;
   cursor: pointer;
   border: 0;
   border-radius: 22px;
 }
 
-#approve { background: #0073e6; color: white; }
-button:hover { filter: brightness(.93); }
+#approve { background: #80bfff; color: #08213b; }
+button:hover { filter: brightness(1.12); }
 button:active { transform: scale(.98); }
 
 @media (min-width: 801px) and (max-width: 1120px) {
