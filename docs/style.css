@@ -81,28 +81,6 @@ em { color: var(--green); letter-spacing: -.044em; }
 
 .github:hover { background: #254438; }
 
-.features {
-  border-top: 1px solid var(--rule);
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 6%;
-  padding: 45px 0 60px;
-}
-
-.features svg {
-  width: 32px;
-  height: 32px;
-  fill: none;
-  stroke: var(--green);
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 1.8;
-  margin-bottom: 13px;
-}
-
-.features h2 { font-size: 20px; letter-spacing: -.025em; font-weight: 600; }
-.features p { font-size: 16px; line-height: 1.5; margin-top: 9px; }
-
 /* The simulated desktop has no connection to Apple Home. */
 .desktop {
   --position: 60%;
@@ -213,8 +191,6 @@ button:active { transform: scale(.98); }
   body { width: 92%; }
   .desktop { --position: 55%; }
   .intro p { width: 95%; }
-  .features { gap: 4%; }
-  .features h2 { font-size: 18px; }
 }
 
 @media (max-width: 800px) {
@@ -227,10 +203,6 @@ button:active { transform: scale(.98); }
   .actions { margin: auto; width: 100%; max-width: 450px; }
   .desktop { --position: 50%; }
   .popover { width: min(352px, 91%); }
-  .features { grid-template-columns: 1fr; gap: 30px; padding: 36px 0; }
-  .features div { display: grid; grid-template-columns: 32px 1fr; gap: 6px 17px; }
-  .features svg { grid-row: 1 / 3; }
-  .features p { margin: 0; }
 }
 
 @media (max-width: 660px) {
